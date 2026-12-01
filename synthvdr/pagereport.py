@@ -25,10 +25,13 @@ from .qa.depth import wordcount
 # /Type /Page but not /Type /Pages (the page-tree node).
 _PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![A-Za-z])")
 
-# Known issue #1's measurement, per page: a four-page scanned document is
-# 564KB pristine and 9.05MB under the office profile.
+# Measured per-page sizes of scanned PDFs: ~141KB/page pristine (PNG) and
+# ~109-145KB/page under the office profile (flattened 2x JPEG embedded via
+# /DCTDecode; previously 2.26MB/page before CSS-filter flattening retired
+# known issue #1). 145KB is the dense-prose upper bound so disk budgets stay
+# conservative.
 PRISTINE_KB_PER_SCANNED_PAGE = 141
-OFFICE_MB_PER_SCANNED_PAGE = 2.26
+OFFICE_KB_PER_SCANNED_PAGE = 145
 
 
 def pdf_page_count(path: Path) -> int:
@@ -79,7 +82,7 @@ def scan_estimate(blind_root: Path, scanned_csv: Path, words_per_page: int = 500
     result = (
         f"{len(slots)} scanned document(s), ~{pages} page(s): the pristine scans come to "
         f"~{pages * PRISTINE_KB_PER_SCANNED_PAGE / 1024:.1f}MB; an office-profile tree would "
-        f"add ~{pages * OFFICE_MB_PER_SCANNED_PAGE:.0f}MB"
+        f"add ~{pages * OFFICE_KB_PER_SCANNED_PAGE / 1024:.1f}MB"
     )
     if missing:
         result += f"; {missing} listed slot(s) have no source under {blind_root}"

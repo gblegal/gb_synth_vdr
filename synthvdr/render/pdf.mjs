@@ -54,8 +54,9 @@
 // must never be a silent no-op or a stack trace.
 
 import { createHash } from "node:crypto";
-import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
+import { copyFile, readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -161,16 +162,58 @@ function pageCutsFrom(lineBoxes, contentHeight, pageHeight) {
 }
 
 function parseArgs(argv) {
-  const args = { src: null, out: null, scanProfile: "none" };
+  const args = {
+    src: null,
+    out: null,
+    scanProfile: "none",
+    jobs: null,
+    scannedCsv: null,
+    reuseDigital: null,
+  };
+  const nextValue = (i, flag) => {
+    if (i + 1 >= argv.length) {
+      throw new Error(`pdf.mjs: ${flag} requires a value`);
+    }
+    return argv[i + 1];
+  };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--src") args.src = argv[++i];
-    else if (argv[i] === "--out") args.out = argv[++i];
-    else if (argv[i] === "--scan-profile") args.scanProfile = argv[++i];
+    const flag = argv[i];
+    if (flag === "--src") {
+      args.src = nextValue(i, flag);
+      i += 1;
+    } else if (flag === "--out") {
+      args.out = nextValue(i, flag);
+      i += 1;
+    } else if (flag === "--scan-profile") {
+      args.scanProfile = nextValue(i, flag);
+      i += 1;
+    } else if (flag === "--jobs") {
+      const raw = nextValue(i, flag);
+      i += 1;
+      if (!/^[1-9]\d*$/.test(raw)) {
+        throw new Error(`pdf.mjs: --jobs must be a positive integer, got '${raw}'`);
+      }
+      args.jobs = Number(raw);
+    } else if (flag === "--scanned-csv") {
+      args.scannedCsv = nextValue(i, flag);
+      i += 1;
+    } else if (flag === "--reuse-digital") {
+      args.reuseDigital = nextValue(i, flag);
+      i += 1;
+    } else {
+      throw new Error(
+        `pdf.mjs: unknown argument '${flag}'. ` +
+          "Usage: node pdf.mjs --src <blind-tree> --out <out-tree> " +
+          "[--scan-profile <name>] [--jobs <N>] [--scanned-csv <path>] " +
+          "[--reuse-digital <dir>]"
+      );
+    }
   }
   if (!args.src || !args.out) {
     throw new Error(
       "usage: node pdf.mjs --src <blind-tree> --out <out-tree> " +
-        "[--scan-profile <name>]"
+        "[--scan-profile <name>] [--jobs <N>] [--scanned-csv <path>] " +
+        "[--reuse-digital <dir>]"
     );
   }
   if (!Object.prototype.hasOwnProperty.call(SCAN_PROFILES, args.scanProfile)) {
@@ -290,8 +333,7 @@ async function findMarkdownFiles(root) {
 // matched no document, because an unmatched slot renders a whole document as
 // live text when the answer key expected a scan, and the run otherwise looks
 // like a complete success.
-async function loadScannedSlots(src) {
-  const csvPath = path.join(path.dirname(src), "_key", "scanned.csv");
+async function loadScannedSlotsFrom(csvPath) {
   if (!existsSync(csvPath)) return { slots: new Set(), legacyPageRows: 0 };
   const text = await readFile(csvPath, "utf-8");
   const slots = new Set();
@@ -303,6 +345,23 @@ async function loadScannedSlots(src) {
     // number no longer selects anything. Counted and reported rather than
     // ignored — a silently obsolete column is how the old page-1-only
     // behaviour hid in the first place.
+    const cells = line.split(",");
+    const slot = cells[0].trim();
+    if (!slot) continue;
+    if (cells.length > 1 && cells[1].trim()) legacyPageRows += 1;
+    slots.add(slot);
+  }
+  return { slots, legacyPageRows };
+}
+
+async function loadScannedSlots(src) {
+  const csvPath = path.join(path.dirname(src), "_key", "scanned.csv");
+  if (!existsSync(csvPath)) return { slots: new Set(), legacyPageRows: 0 };
+  const text = await readFile(csvPath, "utf-8");
+  const slots = new Set();
+  let legacyPageRows = 0;
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    if (!line.trim()) continue;
     const cells = line.split(",");
     const slot = cells[0].trim();
     if (!slot) continue;
@@ -647,6 +706,47 @@ async function lineBoxesFor(page) {
   });
 }
 
+// Rasterisation parameters for flattening a degraded (`office`) page into a
+// plain JPEG before embedding it into the final PDF.
+//
+// Applying CSS `filter:` + SVG `mix-blend-mode` directly inside `page.pdf()`
+// forces Skia to composite at ~2488px and embed lossless Flate RGB + an 8-bit
+// alpha mask (~2.26MB/page — known issue #1, 16x the pristine size). Instead,
+// each degraded page is composited on its own A4 page at 2x (~192 DPI, real
+// office-scanner resolution) and re-encoded as a flat JPEG at quality 80,
+// which Chrome embeds straight into the PDF as `/Filter /DCTDecode` with no
+// `/SMask` (~150KB/page — ~15x smaller, matching the pristine PNG footprint)
+// while preserving every pixel of the rotation, blur, contrast, brightness,
+// and grain overlay.
+const OFFICE_COMPOSITE_SCALE = 2;
+const OFFICE_EMBED_QUALITY = 80;
+
+// Set self-contained HTML and wait until layout (and, when `hasImages` is set,
+// inline `data:` image decoding + SVG filter compositing) has settled.
+//
+// Our generated HTML holds zero external URLs. `waitUntil: "networkidle0"`
+// forced Puppeteer to sit through 500ms of dead network silence on every single
+// document (~7 minutes of pure sleep on an 800-doc room). `"load"` resolves
+// immediately; awaiting `img.decode()` plus two animation frames guarantees
+// deterministic rasterisation of inline images and SVG `feTurbulence` overlays
+// before screenshot or PDF export.
+async function setHtmlReady(page, html, waitForPaint = false) {
+  await page.setContent(html, { waitUntil: "load" });
+  if (waitForPaint) {
+    await page.evaluate(async () => {
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      await Promise.all(
+        Array.from(document.images, (im) => im.decode().catch(() => {}))
+      );
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      );
+    });
+  }
+}
+
 async function renderScannedDocument(browser, html, slotId, outPath, profileName) {
   const profile = SCAN_PROFILES[profileName];
   // An image-only PDF: lay the document out at A4, screenshot it one page at
@@ -661,38 +761,42 @@ async function renderScannedDocument(browser, html, slotId, outPath, profileName
   // aligns each image with the page box it sits in, and gives every page its
   // own angle below.
   const page = await browser.newPage();
-  await page.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
-  await page.setContent(html, { waitUntil: "networkidle0" });
-
-  const contentHeight = await page.evaluate(
-    () => document.documentElement.scrollHeight
-  );
-  // Line-aligned cuts, not a fixed grid — see pageCutsFrom. The page count
-  // now falls OUT of the cuts rather than being computed by division: a page
-  // that ends early to avoid slicing a line makes the two disagree, and the
-  // division was the thing that cut through glyphs.
-  const cuts = pageCutsFrom(await lineBoxesFor(page), contentHeight, PAGE_HEIGHT_PX);
-
+  let cuts;
   const shots = [];
-  for (let i = 0; i < cuts.length; i += 1) {
-    const [top, bottom] = cuts[i];
-    const clipHeight = bottom - top;
-    const shotOptions = {
-      encoding: "base64",
-      captureBeyondViewport: true,
-      type: profile.degrade ? "jpeg" : "png",
-      clip: { x: 0, y: top, width: PAGE_WIDTH_PX, height: clipHeight },
-    };
-    if (profile.degrade) {
-      // JPEG is the honest source of scanner artefacts: real scanners emit it,
-      // and its ringing around glyph edges is exactly what an OCR engine has
-      // to cope with. `quality` is meaningless for PNG and puppeteer rejects
-      // it, so it is set only on the degrading path.
-      shotOptions.quality = degradationFor(slotId, i + 1).quality;
+  try {
+    await page.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
+    await setHtmlReady(page, html, true);
+
+    const contentHeight = await page.evaluate(
+      () => document.documentElement.scrollHeight
+    );
+    // Line-aligned cuts, not a fixed grid — see pageCutsFrom. The page count
+    // now falls OUT of the cuts rather than being computed by division: a page
+    // that ends early to avoid slicing a line makes the two disagree, and the
+    // division was the thing that cut through glyphs.
+    cuts = pageCutsFrom(await lineBoxesFor(page), contentHeight, PAGE_HEIGHT_PX);
+
+    for (let i = 0; i < cuts.length; i += 1) {
+      const [top, bottom] = cuts[i];
+      const clipHeight = bottom - top;
+      const shotOptions = {
+        encoding: "base64",
+        captureBeyondViewport: true,
+        type: profile.degrade ? "jpeg" : "png",
+        clip: { x: 0, y: top, width: PAGE_WIDTH_PX, height: clipHeight },
+      };
+      if (profile.degrade) {
+        // JPEG is the honest source of scanner artefacts: real scanners emit it,
+        // and its ringing around glyph edges is exactly what an OCR engine has
+        // to cope with. `quality` is meaningless for PNG and puppeteer rejects
+        // it, so it is set only on the degrading path.
+        shotOptions.quality = degradationFor(slotId, i + 1).quality;
+      }
+      shots.push([await page.screenshot(shotOptions), clipHeight]);
     }
-    shots.push([await page.screenshot(shotOptions), clipHeight]);
+  } finally {
+    await page.close();
   }
-  await page.close();
 
   // Each page carries its OWN skew, from its own 1-based page number —
   // rotationFor's (slot, page) signature was always built for this, and a
@@ -708,33 +812,112 @@ async function renderScannedDocument(browser, html, slotId, outPath, profileName
   // ~46px on a 5-page deed and by more on anything longer. A few clipped
   // millimetres at the margin is what a real scan looks like; a clip that
   // grows with page count is not.
-  const pages = shots
-    .map(([shot, clipHeight], i) =>
-      applyScanProfile(shot, slotId, i + 1, profile, clipHeight)
-    )
-    .join("");
+  let pages;
+  if (!profile.degrade) {
+    pages = shots
+      .map(([shot, clipHeight], i) =>
+        applyScanProfile(shot, slotId, i + 1, profile, clipHeight)
+      )
+      .join("");
+  } else {
+    // Flatten each degraded page (filter + rotation + SVG grain) into a plain
+    // JPEG so Chrome embeds it directly as /DCTDecode without lossless Flate +
+    // alpha-mask blow-up (known issue #1).
+    const compositor = await browser.newPage();
+    const flatPages = [];
+    try {
+      await compositor.setViewport({
+        width: PAGE_WIDTH_PX,
+        height: PAGE_HEIGHT_PX,
+        deviceScaleFactor: OFFICE_COMPOSITE_SCALE,
+      });
+      for (let i = 0; i < shots.length; i += 1) {
+        const [shot, clipHeight] = shots[i];
+        const degraded = applyScanProfile(shot, slotId, i + 1, profile, clipHeight);
+        await setHtmlReady(
+          compositor,
+          `<!doctype html><html><body style="margin:0;background:#fff">${degraded}</body></html>`,
+          true
+        );
+        const flatJpg = await compositor.screenshot({
+          encoding: "base64",
+          type: "jpeg",
+          quality: OFFICE_EMBED_QUALITY,
+          clip: { x: 0, y: 0, width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX },
+        });
+        flatPages.push(
+          `<div style="width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;` +
+            `overflow:hidden;page-break-after:always;">` +
+            `<img src="data:image/jpeg;base64,${flatJpg}" ` +
+            `style="display:block;width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;">` +
+            `</div>`
+        );
+      }
+    } finally {
+      await compositor.close();
+    }
+    pages = flatPages.join("");
+  }
 
   const wrapper = await browser.newPage();
-  await wrapper.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
-  await wrapper.setContent(
-    `<!doctype html><html><body style="margin:0">${pages}</body></html>`,
-    { waitUntil: "networkidle0" }
-  );
-  await writeNormalisedPdf(wrapper, outPath);
-  await wrapper.close();
+  try {
+    await wrapper.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
+    await setHtmlReady(
+      wrapper,
+      `<!doctype html><html><body style="margin:0">${pages}</body></html>`,
+      true
+    );
+    await writeNormalisedPdf(wrapper, outPath);
+  } finally {
+    await wrapper.close();
+  }
   return cuts.length;
 }
 
 async function main() {
-  const { src, out, scanProfile } = parseArgs(process.argv.slice(2));
+  const { src, out, scanProfile, jobs, scannedCsv, reuseDigital } = parseArgs(
+    process.argv.slice(2)
+  );
   const srcRoot = path.resolve(src);
   const outRoot = path.resolve(out);
+  const reuseRoot = reuseDigital ? path.resolve(reuseDigital) : null;
 
   if (!existsSync(srcRoot)) {
     console.error(`pdf.mjs: source tree not found: ${srcRoot}`);
     process.exitCode = 1;
     return;
   }
+  if (reuseRoot) {
+    if (!existsSync(reuseRoot)) {
+      console.error(`pdf.mjs: --reuse-digital tree not found: ${reuseRoot}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (reuseRoot === outRoot) {
+      console.error(`pdf.mjs: --reuse-digital must not be the same directory as --out (${outRoot})`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  let scannedSlots;
+  let legacyPageRows;
+  if (scannedCsv) {
+    const csvPath = path.resolve(scannedCsv);
+    if (!existsSync(csvPath)) {
+      console.error(`pdf.mjs: --scanned-csv not found: ${csvPath}`);
+      process.exitCode = 1;
+      return;
+    }
+    ({ slots: scannedSlots, legacyPageRows } = await loadScannedSlotsFrom(csvPath));
+  } else {
+    ({ slots: scannedSlots, legacyPageRows } = await loadScannedSlots(srcRoot));
+  }
+  const files = await findMarkdownFiles(srcRoot);
+  const workerCount = Math.min(
+    files.length || 1,
+    jobs ?? Math.min(4, Math.max(1, os.cpus().length))
+  );
 
   let puppeteer;
   let browser;
@@ -748,36 +931,59 @@ async function main() {
   }
 
   try {
-    const { slots: scannedSlots, legacyPageRows } = await loadScannedSlots(srcRoot);
-    const files = await findMarkdownFiles(srcRoot);
     const matchedSlots = new Set();
     let written = 0;
+    let reused = 0;
     let scanned = 0;
     let scannedPages = 0;
+    let nextIndex = 0;
 
-    for (const file of files) {
-      const rel = path.relative(srcRoot, file);
-      const slotId = rel.replace(/\.md$/, "").split(path.sep).join("/");
-      const target = path.join(outRoot, rel.replace(/\.md$/, ".pdf"));
-      await mkdir(path.dirname(target), { recursive: true });
+    const worker = async () => {
+      let digitalPage = null;
+      try {
+        for (;;) {
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= files.length) break;
 
-      const markdown = await readFile(file, "utf-8");
-      const html = mdToHtml(markdown);
+          const file = files[index];
+          const rel = path.relative(srcRoot, file);
+          const relPdf = rel.replace(/\.md$/, ".pdf");
+          const slotId = rel.replace(/\.md$/, "").split(path.sep).join("/");
+          const target = path.join(outRoot, relPdf);
+          await mkdir(path.dirname(target), { recursive: true });
 
-      if (scannedSlots.has(slotId)) {
-        matchedSlots.add(slotId);
-        scannedPages += await renderScannedDocument(
-          browser, html, slotId, target, scanProfile
-        );
-        scanned += 1;
-      } else {
-        const page = await browser.newPage();
-        await page.setContent(html, { waitUntil: "networkidle0" });
-        await writeNormalisedPdf(page, target);
-        await page.close();
+          if (scannedSlots.has(slotId)) {
+            matchedSlots.add(slotId);
+            const markdown = await readFile(file, "utf-8");
+            const html = mdToHtml(markdown);
+            const pages = await renderScannedDocument(
+              browser,
+              html,
+              slotId,
+              target,
+              scanProfile
+            );
+            scannedPages += pages;
+            scanned += 1;
+          } else if (reuseRoot && existsSync(path.join(reuseRoot, relPdf))) {
+            await copyFile(path.join(reuseRoot, relPdf), target);
+            reused += 1;
+          } else {
+            const markdown = await readFile(file, "utf-8");
+            const html = mdToHtml(markdown);
+            if (!digitalPage) digitalPage = await browser.newPage();
+            await setHtmlReady(digitalPage, html);
+            await writeNormalisedPdf(digitalPage, target);
+          }
+          written += 1;
+        }
+      } finally {
+        if (digitalPage) await digitalPage.close();
       }
-      written += 1;
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     // A slot in the manifest that matched no document renders that document
     // as live text while the answer key believes it is a scan, and the run
@@ -804,7 +1010,8 @@ async function main() {
       `pdf.mjs: wrote ${written} PDF(s) to ${outRoot} (--scan-profile ${scanProfile})` +
         (scanned
           ? `; ${scanned} rendered as scans (${scannedPages} image page(s))`
-          : "; none scanned")
+          : "; none scanned") +
+        (reused ? `; ${reused} born-digital reused` : "")
     );
   } finally {
     await browser.close();

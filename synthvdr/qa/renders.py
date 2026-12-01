@@ -20,18 +20,12 @@ from __future__ import annotations
 
 from typing import Dict, List
 
+from ..manifest import RENDER_SUFFIXES
 from .runner import fail, ok, skip, truncated
-
-# suffix appended to BLIND_TREE's name -> file extension the render tree uses.
-# `-pdf-scanned` is the deliberately-degraded twin of `-pdf` (the same
-# documents, the scanned slots rendered hard to OCR). It is listed here and
-# nowhere else: parity in both directions, and the orphan detection this
-# module's docstring explains is load-bearing, then apply to it unchanged.
-RENDER_SUFFIXES = {"-docx": ".docx", "-pdf": ".pdf", "-pdf-scanned": ".pdf"}
 
 
 def gate_16_render_parity(ctx):
-    blind_name = ctx.conf.get("BLIND_TREE")
+    blind_name = ctx.conf.get_relative_path("BLIND_TREE").rstrip("/")
     trees = [
         (ctx.room / f"{blind_name}{suffix}", extension)
         for suffix, extension in RENDER_SUFFIXES.items()

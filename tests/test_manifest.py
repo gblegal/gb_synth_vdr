@@ -113,3 +113,70 @@ def test_content_hash_leaves_out_finder_litter(tmp_path, browse_in_finder):
     never_opened = compute_content_hash(root)
     browse_in_finder(root)
     assert compute_content_hash(root) == never_opened
+
+
+def test_manifest_records_present_render_trees_and_omits_absent_ones(tmp_path, capsys):
+    from synthvdr import __version__
+    from synthvdr.__main__ import main
+
+    (tmp_path / "room.conf").write_text(
+        room_conf_text(ROOM_CODENAME="Test Room", ROOM_ROLE="eval", SCAN_PROFILE="office")
+    )
+    _tree(tmp_path / "data-room", {"01_corporate/articles.md": "# Articles\n"})
+    _tree(tmp_path / "data-room-docx", {"01_corporate/articles.docx": "docx-bytes"})
+    _tree(tmp_path / "data-room-pdf", {"01_corporate/articles.pdf": "pdf-pristine"})
+    _tree(tmp_path / "data-room-pdf-scanned", {"01_corporate/articles.pdf": "pdf-office"})
+    (tmp_path / "_key").mkdir()
+    (tmp_path / "_key" / "findings.yaml").write_text("room: Test Room\nfindings: []\n")
+    (tmp_path / "_key" / "scanned.csv").write_text("slot\n01_corporate/articles\n")
+
+    code = main(["manifest", "--room", str(tmp_path), "--built", "2026-12-01"])
+    printed = capsys.readouterr().out
+    assert code == 0, printed
+
+    manifest = json.loads((tmp_path / "_key" / MANIFEST_NAME).read_text())
+    assert "renders" in manifest
+    renders = manifest["renders"]
+    assert set(renders) == {"data-room-docx", "data-room-pdf", "data-room-pdf-scanned"}
+
+    docx_hash, docx_count = compute_content_hash(tmp_path / "data-room-docx")
+    pdf_hash, pdf_count = compute_content_hash(tmp_path / "data-room-pdf")
+    scanned_hash, scanned_count = compute_content_hash(tmp_path / "data-room-pdf-scanned")
+
+    assert renders["data-room-docx"] == {
+        "content_hash": docx_hash,
+        "documents": docx_count,
+        "extension": ".docx",
+        "synthvdr": __version__,
+    }
+    assert renders["data-room-pdf"] == {
+        "content_hash": pdf_hash,
+        "documents": pdf_count,
+        "extension": ".pdf",
+        "synthvdr": __version__,
+        "scanned": 1,
+    }
+    assert renders["data-room-pdf-scanned"] == {
+        "content_hash": scanned_hash,
+        "documents": scanned_count,
+        "extension": ".pdf",
+        "synthvdr": __version__,
+        "scanned": 1,
+        "scan_profile": "office",
+    }
+    assert docx_hash in printed and pdf_hash in printed and scanned_hash in printed
+
+
+def test_manifest_handles_trailing_slash_in_blind_tree(tmp_path, capsys):
+    from synthvdr.__main__ import main
+
+    (tmp_path / "room.conf").write_text(
+        room_conf_text(ROOM_CODENAME="Test Room", BLIND_TREE="data-room/")
+    )
+    _tree(tmp_path / "data-room", {"01_corporate/articles.md": "# Articles\n"})
+    _tree(tmp_path / "data-room-pdf", {"01_corporate/articles.pdf": "pdf-bytes"})
+    (tmp_path / "_key").mkdir()
+
+    assert main(["manifest", "--room", str(tmp_path), "--built", "2026-12-01"]) == 0
+    manifest = json.loads((tmp_path / "_key" / MANIFEST_NAME).read_text())
+    assert "data-room-pdf" in manifest.get("renders", {})

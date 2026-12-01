@@ -386,9 +386,10 @@ values step 2 just printed, plus:
 - `SCAN_PROFILE` — **optional; omit it unless you already know you want it.** `"office"` asks
   `/vdr-package` for a second, deliberately degraded PDF render (`<BLIND_TREE>-pdf-scanned/`)
   beside the pristine one, so a tool under test has to OCR through real scanner artefacts
-  rather than read past a sub-degree rotation. It costs roughly **16x** the pristine tree on
-  disk — a 4-page scanned document measures 564KB against 9.05MB — in a tree that gets frozen
-  and distributed, so it earns its place only in a room that will actually run a
+  rather than read past a sub-degree rotation. Each degraded page is flattened to a 2× JPEG
+  (~109–145KB/page, roughly the same size as the pristine tree — ~30MB of scans on an 800-doc
+  room), and `--reuse-digital` copies the born-digital PDFs rather than re-rendering them, so it
+  remains opt-in simply to avoid storing a second PDF tree in rooms that will not run a
   pristine-against-degraded comparison. Omitting it is the norm and leaves the room exactly as
   it would be if the key did not exist: one render, no extra bytes, no gate affected. Nothing
   reads it until `/vdr-package`, so a room can add it later without rebuilding anything —

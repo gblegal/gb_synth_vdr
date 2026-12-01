@@ -30,14 +30,25 @@ the field altogether rather than carrying a date that would break that.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
-from pathlib import Path
-from typing import Optional, Tuple
+from pathlib import Path, PurePosixPath
+from typing import Dict, Optional, Tuple
 
 from .roomconf import room_files
 
 MANIFEST_NAME = "manifest.json"
+
+# Suffix appended to BLIND_TREE's name -> file extension the render tree uses.
+# Shared by `manifest` (recording render fingerprints) and `qa.renders` (gate 16
+# both-directions parity), so the two can never disagree about which sibling
+# render trees belong to a room.
+RENDER_SUFFIXES: Dict[str, str] = {
+    "-docx": ".docx",
+    "-pdf": ".pdf",
+    "-pdf-scanned": ".pdf",
+}
 
 
 def compute_content_hash(root: Path) -> Tuple[str, int]:
@@ -97,25 +108,85 @@ def read_content_hash(path: Path) -> str:
     return manifest.get("content_hash") or ""
 
 
+def _scanned_slot_count(key_root: Optional[Path]) -> Optional[int]:
+    """Number of non-empty slot rows in `<key_root>/scanned.csv`, or None if absent."""
+    if key_root is None:
+        return None
+    csv_path = key_root / "scanned.csv"
+    if not csv_path.is_file():
+        return None
+    try:
+        with csv_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.reader(handle))
+    except OSError:
+        return None
+    return sum(1 for row in rows[1:] if row and row[0].strip())
+
+
+def collect_render_manifests(
+    room: Path,
+    blind_tree: str,
+    *,
+    key_root: Optional[Path] = None,
+    synthvdr_version: str = "",
+    scan_profile: Optional[str] = None,
+) -> Dict[str, dict]:
+    """Hash every sibling render tree present on disk for `blind_tree`.
+
+    Returns `{tree_name: {content_hash, documents, extension, ...}}`, or `{}`
+    when no render tree exists yet. Render fingerprints live inside the room's
+    own `_key/manifest.json` rather than inside each render tree: a manifest
+    written inside a render tree would be hashed by the very number it carries
+    (see TECHNICAL-NOTES.md §3).
+    """
+    blind_name = PurePosixPath(blind_tree).as_posix().rstrip("/")
+    scanned_count = _scanned_slot_count(key_root)
+    renders: Dict[str, dict] = {}
+    for suffix, extension in RENDER_SUFFIXES.items():
+        tree_name = f"{blind_name}{suffix}"
+        tree_path = room / tree_name
+        if not tree_path.is_dir():
+            continue
+        render_hash, render_docs = compute_content_hash(tree_path)
+        entry: dict = {
+            "content_hash": render_hash,
+            "documents": render_docs,
+            "extension": extension,
+        }
+        if synthvdr_version:
+            entry["synthvdr"] = synthvdr_version
+        if extension == ".pdf" and scanned_count is not None:
+            entry["scanned"] = scanned_count
+        if suffix == "-pdf-scanned":
+            entry["scan_profile"] = scan_profile or "office"
+        renders[tree_name] = entry
+    return renders
+
+
 def build_room_manifest(
     room_codename: str,
     content_hash: str,
     documents: int,
     findings: int,
     built: str,
+    renders: Optional[Dict[str, dict]] = None,
 ) -> dict:
     """The packaged room's manifest, in the shape `/vdr-score` expects.
 
     `built` is passed in, never read from the clock here — see the module
-    docstring.
+    docstring. `renders` is omitted when empty so rooms with no render trees
+    on disk keep the exact five-key shape.
     """
-    return {
+    manifest: dict = {
         "room": room_codename,
         "content_hash": content_hash,
         "documents": documents,
         "findings": findings,
         "built": built,
     }
+    if renders:
+        manifest["renders"] = renders
+    return manifest
 
 
 def build_twin_manifest(
