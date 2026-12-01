@@ -22,6 +22,13 @@ PAPERS = ("target", "counterparty")
 # floor.
 SHORT_DOC_WEIGHT = 1200
 
+# Derived contracts start from a seeded copy of their house form: the author
+# fills blanks, rewrites schedules, and makes 2-5 negotiated clause edits
+# rather than drafting the entire agreement from scratch. Weighting them at
+# 40% of the band target (floored at SHORT_DOC_WEIGHT) packs derived waves
+# realistically while keeping room to read the seeded seed in context.
+DERIVED_CONTRACT_FACTOR = 0.4
+
 
 @dataclass(frozen=True)
 class Band:
@@ -121,9 +128,14 @@ class Lengths:
             return None
         return self.row_for(parts[-3], parts[-2].split("_", 1)[1])
 
-    def weight_for(self, rel_path: str) -> int:
+    def weight_for(self, rel_path: str, *, derived: bool = False) -> int:
         row = self.row_for_rel_path(rel_path)
-        return self.bands[row.band].target if row is not None else SHORT_DOC_WEIGHT
+        if row is None:
+            return SHORT_DOC_WEIGHT
+        target = self.bands[row.band].target
+        if derived:
+            return max(SHORT_DOC_WEIGHT, round(target * DERIVED_CONTRACT_FACTOR))
+        return target
 
 
 def check_against_pack(lengths: Lengths, pack: DomainPack) -> None:

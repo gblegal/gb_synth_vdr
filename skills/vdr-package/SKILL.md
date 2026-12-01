@@ -29,54 +29,21 @@ that actually gates the freeze is Step 6, once every input exists for it to chec
 ## 2. Build the subset
 
 ```bash
-python3 -c "
-from pathlib import Path
-from synthvdr.roomconf import load_room_conf
-from synthvdr.schema import load_findings
-from synthvdr.subset import build_subset
-
-conf = load_room_conf(Path('room.conf'))
-blind_total = conf.get_int('BLIND_TOTAL')
-# The subset is a BOUNDED sample for a cheaper eval run, not a second full copy of the
-# room — derived from the room's own size, never a fixed number that quietly stops being
-# 'bounded' once a room grows past (or starts below) whatever was hardcoded here. Half the
-# room, floored at 50, is a proper subset of anything bigger than ~100 documents; for a
-# room already at or below that floor, `report.total == blind_total` below and the room IS
-# the subset — check it, rather than assuming 'gate 11 passed' means 'this run was bounded'.
-subset_total = min(blind_total, max(50, blind_total // 2))
-report = build_subset(Path('.'), conf, load_findings(Path('_key/findings.yaml')), subset_total, Path('subset'))
-print(report)
-assert report.complete, report.errors
-if report.total == blind_total:
-    print(f'NOTE: subset/ is a full copy of the room ({blind_total} documents) — the room '
-          'is at or below the floor for a genuinely bounded subset.')
-"
+python3 -m synthvdr subset --room .
 ```
 
 The subset reproduces **every** finding with its full evidence chain, plus deterministic
-filler up to `subset_total` above. The run is deterministic — re-running it over an unchanged
-room produces a byte-identical subset. This is what turns gate 11's SKIP into a real check —
+filler up to a bound derived from the room's own size (`min(BLIND_TOTAL, max(50, BLIND_TOTAL // 2))`;
+pass `--total N` to override). The run is deterministic — re-running it over an unchanged room
+produces a byte-identical subset. This is what turns gate 11's SKIP into a real check —
 confirm it with Step 1's non-strict command again if you want to see it before Step 6's final
 strict run.
 
 ## 3. Render (optional, but strict mode holds you to whichever you choose)
 
 ```bash
-python3 -c "
-from pathlib import Path
-from synthvdr.render.docx import render_tree_docx
-print(render_tree_docx(Path('data-room'), Path('data-room-docx')))
-"
-python3 -c "
-from pathlib import Path
-from synthvdr.render.docx import default_scanned_count, write_scanned_csv
-from synthvdr.schema import load_findings
-f = load_findings(Path('_key/findings.yaml'))
-slots = write_scanned_csv(f, default_scanned_count(f), Path('_key/scanned.csv'))
-print(str(len(slots)) + ' document(s) will render as scans:')
-for slot in slots:
-    print('  ' + slot)
-"
+python3 -m synthvdr render-docx --room .
+python3 -m synthvdr write-scanned --room .
 ```
 
 In a long room, price the scans before rendering them. `scanned.csv` lists whole documents and

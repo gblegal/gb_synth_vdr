@@ -91,6 +91,7 @@ class GateContext:
     findings: object
     distractors: list
     strict: bool = False
+    mid_build: bool = False
 
     @property
     def blind_root(self) -> Path:

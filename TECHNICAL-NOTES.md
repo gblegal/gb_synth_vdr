@@ -77,14 +77,22 @@ executes `synthvdr/__main__.py`, because `synthvdr.qa` is a package with its own
 ### `python3 -m synthvdr.qa` — the gate runner
 
 ```bash
-python3 -m synthvdr.qa --room <room-dir> --strict    # verifies the room; use this
-python3 -m synthvdr.qa --room <room-dir>             # mid-build diagnostic only
+python3 -m synthvdr.qa --room <room-dir> --strict     # verifies a finished room; use this at release
+python3 -m synthvdr.qa --room <room-dir> --mid-build  # between authoring waves (cannot combine with --strict)
+python3 -m synthvdr.qa --room <room-dir>              # plain diagnostic
 ```
 
-**Prefer `--strict`.** The plain form is a mid-build diagnostic: it legitimately skips gates
-whose inputs — a subset, a render tree — do not exist yet, and its summary line can read as
-a clean pass even when most gates never ran at all. `--strict` treats every skip as a
-failure, and is what actually verifies a room.
+**Prefer `--strict` at release and `--mid-build` between waves.** `--mid-build` handles the gates
+whose inputs genuinely cannot exist before the last wave (Gates 2, 6, 9-later-wave via
+`anchors.csv`, 13-unauthored-figures, 15-unaudited, 19-unbuilt-key) while still failing on every
+real defect (excess docs, unexpected dirs, undeclared xrefs, surviving superseded values, or
+unreachable findings). `--strict` treats every skip as a failure, and is what actually verifies a
+room for release.
+
+Other `python3 -m synthvdr` workflow subcommands used by `/vdr-findings`, `/vdr-build`, and
+`/vdr-package` (`synthvdr/workflow.py`): `findings-check [--sync-carriers]`, `wave-select`,
+`invariants`, `wave-check`, `wave-consolidate`, `twin`, `record-audit`, `subset`, `render-docx`,
+and `write-scanned`.
 
 Exit codes: **0** clean; **1** on any gate FAIL, or any SKIP under `--strict`; **2** if the
 room could not even be loaded (a missing or malformed `room.conf`, or a malformed answer

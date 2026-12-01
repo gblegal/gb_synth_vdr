@@ -8,6 +8,7 @@ import yaml
 
 from ..index_build import count_slots, render_index
 from ..roomconf import RoomConfError
+from ..slots import read_anchors_csv
 from ..twin import is_valid_twin, split_twin
 from .runner import fail, ok, skip, truncated, warn
 
@@ -37,12 +38,16 @@ def gate_02_counts(ctx):
     blind = [p for p in ctx.blind_files() if p.suffix in (".md", ".csv")]
     expected = ctx.conf.get_int("BLIND_TOTAL")
     if len(blind) != expected:
+        if getattr(ctx, "mid_build", False) and len(blind) < expected:
+            return skip("2", "tree counts", f"mid-build: {len(blind)}/{expected} blind documents authored so far")
         return fail("2", "tree counts", f"blind tree holds {len(blind)} documents, expected {expected}")
     if not ctx.flagged_root.is_dir():
         return ok("2", "tree counts", f"blind {len(blind)}; flagged tree absent")
     flagged = [p for p in ctx.flagged_root.rglob("*") if p.is_file() and p.suffix in (".md", ".csv")]
     expected_flagged = ctx.conf.get_int("FLAGGED_TOTAL")
     if len(flagged) != expected_flagged:
+        if getattr(ctx, "mid_build", False) and len(flagged) < expected_flagged:
+            return skip("2", "tree counts", f"mid-build: {len(flagged)}/{expected_flagged} flagged documents authored so far")
         return fail("2", "tree counts", f"flagged tree holds {len(flagged)}, expected {expected_flagged}")
     return ok("2", "tree counts", f"blind {len(blind)}, flagged {len(flagged)}")
 
@@ -109,7 +114,7 @@ def gate_06_dir_canon(ctx):
     expected = set(ctx.conf.get_list("SECTION_DIRS"))
     found = {p.name for p in ctx.blind_root.iterdir() if p.is_dir()}
     unexpected = found - expected
-    missing = expected - found
+    missing = set() if getattr(ctx, "mid_build", False) else (expected - found)
     if unexpected or missing:
         parts = []
         if unexpected:
@@ -117,6 +122,8 @@ def gate_06_dir_canon(ctx):
         if missing:
             parts.append("missing: " + ", ".join(sorted(missing)))
         return fail("6", "directory canon", "; ".join(parts))
+    if getattr(ctx, "mid_build", False) and len(found) < len(expected):
+        return ok("6", "directory canon", f"mid-build: {len(found)}/{len(expected)} declared sections present")
     return ok("6", "directory canon", f"{len(found)} sections match room.conf")
 
 
@@ -424,6 +431,12 @@ def gate_09_xrefs(ctx):
             candidate = stem.split("_", 1)[0]
             if SLOT_REF.fullmatch(candidate):
                 known.add(candidate)
+    if getattr(ctx, "mid_build", False):
+        anchors_path = ctx.key_root / "anchors.csv"
+        if anchors_path.is_file():
+            known.update(
+                slot_id for slot_id in read_anchors_csv(anchors_path) if SLOT_REF.fullmatch(slot_id)
+            )
     gaps_path = ctx.key_root / "gaps.yaml"
     allowed = set()
     if gaps_path.is_file():
