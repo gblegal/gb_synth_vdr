@@ -258,9 +258,14 @@ def gate_13_fact_sheet(ctx):
         return skip("13", "fact-sheet reconciliation", "no '## Canonical figures' table in fact sheet")
     in_room = _room_search([p.read_text(encoding="utf-8", errors="ignore") for p in files])
     problems = []
+    missing_mid_build = []
+    mid_build = getattr(ctx, "mid_build", False)
     for figure in figures:
         if not in_room(figure.value):
-            problems.append(f"{figure.key}: canonical value {figure.value!r} appears nowhere")
+            if mid_build:
+                missing_mid_build.append(figure.key)
+            else:
+                problems.append(f"{figure.key}: canonical value {figure.value!r} appears nowhere")
         for old in figure.superseded:
             if _isolated_contains(old, figure.value):
                 problems.append(
@@ -273,6 +278,13 @@ def gate_13_fact_sheet(ctx):
                 problems.append(f"{figure.key}: superseded value {old!r} still present")
     if problems:
         return fail("13", "fact-sheet reconciliation", truncated(problems))
+    if missing_mid_build:
+        return ok(
+            "13",
+            "fact-sheet reconciliation",
+            f"mid-build: {len(figures) - len(missing_mid_build)}/{len(figures)} canonical figures "
+            "authored; 0 superseded values surviving",
+        )
     return ok("13", "fact-sheet reconciliation", f"{len(figures)} canonical figures reconciled")
 
 
@@ -304,6 +316,12 @@ def gate_15_discoverability(ctx):
         return skip("15", "discoverability audit", f"{ctx.blind_root} absent or empty")
     unreachable = [f.id for f in findings if f.discoverable_from_blind is False]
     unaudited = [f.id for f in findings if f.discoverable_from_blind is None]
+    if getattr(ctx, "mid_build", False) and not unreachable and unaudited:
+        return skip(
+            "15",
+            "discoverability audit",
+            f"mid-build: {len(unaudited)} finding(s) await post-build vdr-auditor",
+        )
     if unreachable or unaudited:
         parts = []
         if unreachable:
@@ -409,6 +427,12 @@ def gate_19_eval_answer_key(ctx):
 
     key_path = ctx.key_root / ANSWER_KEY_NAME
     if not key_path.is_file():
+        if getattr(ctx, "mid_build", False):
+            return skip(
+                "19",
+                "eval answer key",
+                "mid-build: answer-key.jsonl is built at /vdr-package",
+            )
         return fail(
             "19",
             "eval answer key",

@@ -475,6 +475,217 @@ def _run_export_key(args) -> int:
     return 0
 
 
+def _run_wave_select(args) -> int:
+    from .domain import DomainError
+    from .workflow import WorkflowError, format_wave_selection, select_wave
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        selection = select_wave(
+            args.room,
+            conf,
+            figure_homes=args.figure_home or (),
+            budget=args.budget,
+            batch_size=args.batch_size,
+            max_batches=args.max_batches,
+            seed_derived=not args.no_seed,
+        )
+    except (RoomConfError, SchemaError, DomainError, WorkflowError, ValueError) as exc:
+        return _refuse("wave-select", exc)
+    print(format_wave_selection(selection))
+    return 0
+
+
+def _run_invariants(args) -> int:
+    from .workflow import WorkflowError, format_author_invariants
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        print(format_author_invariants(args.room, conf))
+    except (RoomConfError, WorkflowError, OSError) as exc:
+        return _refuse("invariants", exc)
+    return 0
+
+
+def _run_wave_check(args) -> int:
+    from .domain import DomainError
+    from .workflow import WorkflowError, check_wave
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        report = check_wave(args.room, conf)
+    except (RoomConfError, DomainError, WorkflowError, OSError) as exc:
+        return _refuse("wave-check", exc)
+    for issue in report.depth_issues:
+        print(f"depth: {issue}")
+    for rel, parts in sorted(report.thin_parts.items()):
+        print(f"parts for {rel}:")
+        for heading, words in parts:
+            print(f"  {words:6,}  {heading}")
+    for issue in report.derivation_issues:
+        print(f"derivation: {issue}")
+    for document_type, paths in sorted(report.label_issues.items()):
+        print(f"label: {document_type!r} is not on the classifier's list — {len(paths)} document(s)")
+        for path in paths:
+            print(f"  {path}")
+    if report.clean:
+        print("wave-check: clean")
+        return 0
+    return 1
+
+
+def _run_wave_consolidate(args) -> int:
+    from .answer_key import AnswerKeyError
+    from .domain import DomainError
+    from .workflow import WorkflowError, consolidate_wave
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        summary = consolidate_wave(args.room, conf)
+    except (RoomConfError, SchemaError, DomainError, AnswerKeyError, WorkflowError, OSError) as exc:
+        return _refuse("wave-consolidate", exc)
+    line = (
+        f"{conf.get('ROOM_CODENAME')} — consolidated {summary.incoming_files} incoming file(s): "
+        f"{summary.total_findings} findings ({len(summary.new_findings)} new), "
+        f"{summary.total_labels} labels; findings.md regenerated."
+    )
+    if summary.carriers_updated_to is not None:
+        line += f" Updated EXPECTED_KDP_CARRIERS={summary.carriers_updated_to} in room.conf."
+    print(line)
+    return 0
+
+
+def _run_twin(args) -> int:
+    from .twin import TwinError, build_flagged_tree
+
+    try:
+        conf, findings, distractors = _load_room(args.room)
+        report = build_flagged_tree(args.room, conf, findings, distractors)
+    except (RoomConfError, SchemaError, TwinError, OSError) as exc:
+        return _refuse("twin", exc)
+    print(report)
+    return 0
+
+
+def _run_record_audit(args) -> int:
+    import yaml
+
+    from .workflow import WorkflowError, record_audit_verdicts
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        verdicts = []
+        if args.from_yaml is not None:
+            raw = yaml.safe_load(args.from_yaml.read_text(encoding="utf-8"))
+            rows = raw.get("verdicts") if isinstance(raw, dict) else raw
+            if not isinstance(rows, list):
+                raise WorkflowError(f"{args.from_yaml}: expected a list or mapping with 'verdicts'")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise WorkflowError(f"{args.from_yaml}: each verdict must be a mapping")
+                fid = row.get("id")
+                verdict_val = row.get("discoverable_from_blind", row.get("verdict"))
+                if isinstance(verdict_val, bool):
+                    reachable = verdict_val
+                elif str(verdict_val).strip().lower() in ("reachable", "true"):
+                    reachable = True
+                elif str(verdict_val).strip().lower() in ("not reachable", "not-reachable", "false"):
+                    reachable = False
+                else:
+                    raise WorkflowError(f"{fid}: unrecognised verdict {verdict_val!r}")
+                note = str(row.get("audit_note") or row.get("note") or "")
+                verdicts.append((str(fid), reachable, note))
+        elif args.finding_id:
+            if args.verdict is None or not args.note:
+                raise WorkflowError("--id requires both --verdict and --note")
+            verdicts.append((args.finding_id, args.verdict == "reachable", args.note))
+        else:
+            raise WorkflowError("pass --id/--verdict/--note or --from-yaml")
+        count = record_audit_verdicts(args.room, conf, verdicts)
+    except (RoomConfError, SchemaError, WorkflowError, OSError, yaml.YAMLError) as exc:
+        return _refuse("record-audit", exc)
+    print(f"{conf.get('ROOM_CODENAME')} — recorded {count} audit verdict(s) and regenerated findings.md.")
+    return 0
+
+
+def _run_findings_check(args) -> int:
+    from .domain import DomainError
+    from .workflow import WorkflowError, check_findings_registry
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        errors, carriers = check_findings_registry(
+            args.room, conf, sync_carriers=args.sync_carriers
+        )
+    except (RoomConfError, SchemaError, DomainError, WorkflowError, OSError) as exc:
+        return _refuse("findings-check", exc)
+    if errors:
+        for err in errors:
+            print(f"findings-check: {err}", file=sys.stderr)
+        return 1
+    suffix = " (EXPECTED_KDP_CARRIERS synced in room.conf)" if args.sync_carriers else ""
+    print(
+        f"{conf.get('ROOM_CODENAME')} — findings registry valid "
+        f"({carriers} markdown evidence carrier(s)){suffix}; findings.md regenerated."
+    )
+    return 0
+
+
+def _run_subset(args) -> int:
+    from .subset import SubsetError, build_subset
+
+    try:
+        conf, findings, _ = _load_room(args.room)
+        blind_total = conf.get_int("BLIND_TOTAL")
+        subset_total = (
+            args.total if args.total is not None else min(blind_total, max(50, blind_total // 2))
+        )
+        out = args.out if args.out.is_absolute() else args.room / args.out
+        report = build_subset(args.room, conf, findings, subset_total, out)
+    except (RoomConfError, SchemaError, SubsetError, OSError) as exc:
+        return _refuse("subset", exc)
+    print(report)
+    if not report.complete:
+        for err in report.errors:
+            print(f"synthvdr subset: {err}", file=sys.stderr)
+        return 1
+    if report.total == blind_total:
+        print(
+            f"NOTE: {args.out}/ is a full copy of the room ({blind_total} documents) — the room "
+            "is at or below the floor for a genuinely bounded subset."
+        )
+    return 0
+
+
+def _run_render_docx(args) -> int:
+    from .render.docx import RenderUnavailable, render_tree_docx
+
+    try:
+        conf = load_room_conf(args.room / "room.conf")
+        blind_rel = conf.get_relative_path("BLIND_TREE").rstrip("/")
+        written = render_tree_docx(args.room / blind_rel, args.room / f"{blind_rel}-docx")
+    except (RoomConfError, RenderUnavailable, OSError) as exc:
+        return _refuse("render-docx", exc)
+    print(f"wrote {written} DOCX file(s) to {blind_rel}-docx")
+    return 0
+
+
+def _run_write_scanned(args) -> int:
+    from .render.docx import default_scanned_count, write_scanned_csv
+
+    try:
+        conf, findings, _ = _load_room(args.room)
+        key_root = args.room / conf.get_relative_path("KEY_ROOT")
+        count = args.count if args.count is not None else default_scanned_count(findings)
+        slots = write_scanned_csv(findings, count, key_root / "scanned.csv")
+    except (RoomConfError, SchemaError, OSError) as exc:
+        return _refuse("write-scanned", exc)
+    print(f"{len(slots)} document(s) will render as scans:")
+    for slot in slots:
+        print(f"  {slot}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="synthvdr", description="synth-vdr tools.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -606,24 +817,120 @@ def main(argv=None) -> int:
     export_parser.add_argument("--room", type=Path, default=Path("."))
     export_parser.add_argument("--out", type=Path, required=True)
 
+    wave_select_parser = subparsers.add_parser(
+        "wave-select",
+        help="Select the next wave's author batches from disk state (short or long mode), "
+        "splitting Opus/Sonnet batches cleanly at load-bearing boundaries and seeding "
+        "derived contracts in long mode.",
+    )
+    wave_select_parser.add_argument("--room", type=Path, default=Path("."))
+    wave_select_parser.add_argument(
+        "--figure-home",
+        action="append",
+        default=[],
+        help="Additional rel_path whose canonical fact-sheet figure should be authored early (repeatable).",
+    )
+    wave_select_parser.add_argument("--budget", type=int, default=40_000)
+    wave_select_parser.add_argument("--batch-size", type=int, default=45)
+    wave_select_parser.add_argument("--max-batches", type=int, default=5)
+    wave_select_parser.add_argument("--no-seed", action="store_true")
+
+    invariants_parser = subparsers.add_parser(
+        "invariants",
+        help="Print the room-level invariants block to paste into every vdr-author prompt.",
+    )
+    invariants_parser.add_argument("--room", type=Path, default=Path("."))
+
+    wave_check_parser = subparsers.add_parser(
+        "wave-check",
+        help="Run post-wave author checks: depth floors (with long-mode part counts), "
+        "house-form derivations, and eval-room classifier label vocabulary.",
+    )
+    wave_check_parser.add_argument("--room", type=Path, default=Path("."))
+
+    wave_consolidate_parser = subparsers.add_parser(
+        "wave-consolidate",
+        help="Consolidate _key/incoming/*.yaml into findings.yaml, labels.yaml, "
+        "build-status.md, EXPECTED_KDP_CARRIERS in room.conf, and findings.md.",
+    )
+    wave_consolidate_parser.add_argument("--room", type=Path, default=Path("."))
+
+    twin_parser = subparsers.add_parser(
+        "twin",
+        help="Derive _key/flagged/ from the blind tree and findings.yaml.",
+    )
+    twin_parser.add_argument("--room", type=Path, default=Path("."))
+
+    record_audit_parser = subparsers.add_parser(
+        "record-audit",
+        help="Record vdr-auditor discoverability verdicts in findings.yaml and regenerate findings.md.",
+    )
+    record_audit_parser.add_argument("--room", type=Path, default=Path("."))
+    record_audit_parser.add_argument("--id", dest="finding_id", default=None)
+    record_audit_parser.add_argument(
+        "--verdict", choices=("reachable", "not-reachable"), default=None
+    )
+    record_audit_parser.add_argument("--note", default=None)
+    record_audit_parser.add_argument("--from-yaml", type=Path, default=None)
+
+    findings_check_parser = subparsers.add_parser(
+        "findings-check",
+        help="Validate _key/findings.yaml and _key/distractors.yaml, check section placement, "
+        "house-form exclusions and EXPECTED_KDP_CARRIERS, and regenerate findings.md.",
+    )
+    findings_check_parser.add_argument("--room", type=Path, default=Path("."))
+    findings_check_parser.add_argument(
+        "--sync-carriers",
+        action="store_true",
+        help="Update EXPECTED_KDP_CARRIERS in room.conf to the exact markdown evidence count.",
+    )
+
+    subset_parser = subparsers.add_parser(
+        "subset",
+        help="Build the deterministic bounded subset reproducing every finding with its full trail.",
+    )
+    subset_parser.add_argument("--room", type=Path, default=Path("."))
+    subset_parser.add_argument("--total", type=int, default=None)
+    subset_parser.add_argument("--out", type=Path, default=Path("subset"))
+
+    render_docx_parser = subparsers.add_parser(
+        "render-docx",
+        help="Render the blind tree to <BLIND_TREE>-docx/.",
+    )
+    render_docx_parser.add_argument("--room", type=Path, default=Path("."))
+
+    write_scanned_parser = subparsers.add_parser(
+        "write-scanned",
+        help="Write _key/scanned.csv choosing evidence documents for scanned PDF rendering.",
+    )
+    write_scanned_parser.add_argument("--room", type=Path, default=Path("."))
+    write_scanned_parser.add_argument("--count", type=int, default=None)
+
     args = parser.parse_args(argv)
 
-    if args.command == "answerkey":
-        return _run_answerkey(args)
-    if args.command == "score":
-        return _run_score(args)
-    if args.command == "score-classification":
-        return _run_score_classification(args)
-    if args.command == "corrupt":
-        return _run_corrupt(args)
-    if args.command == "manifest":
-        return _run_manifest(args)
-    if args.command == "pages":
-        return _run_pages(args)
-    if args.command == "import-legora-review":
-        return _run_import_legora_review(args)
-    if args.command == "export-key":
-        return _run_export_key(args)
+    dispatch = {
+        "answerkey": _run_answerkey,
+        "score": _run_score,
+        "score-classification": _run_score_classification,
+        "corrupt": _run_corrupt,
+        "manifest": _run_manifest,
+        "pages": _run_pages,
+        "import-legora-review": _run_import_legora_review,
+        "export-key": _run_export_key,
+        "wave-select": _run_wave_select,
+        "invariants": _run_invariants,
+        "wave-check": _run_wave_check,
+        "wave-consolidate": _run_wave_consolidate,
+        "twin": _run_twin,
+        "record-audit": _run_record_audit,
+        "findings-check": _run_findings_check,
+        "subset": _run_subset,
+        "render-docx": _run_render_docx,
+        "write-scanned": _run_write_scanned,
+    }
+    handler = dispatch.get(args.command)
+    if handler is not None:
+        return handler(args)
     parser.error(f"unknown command {args.command!r}")  # pragma: no cover - argparse exits first
     return 2  # pragma: no cover
 

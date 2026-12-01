@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Sequence, Set
+from typing import AbstractSet, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set
 
 from .domain import DomainPack, Section
 
@@ -213,7 +213,12 @@ def authoring_order(
 
 
 def batch_by_budget(
-    order: Sequence[Slot], weights: Mapping[str, int], budget: int, max_batches: int
+    order: Sequence[Slot],
+    weights: Mapping[str, int],
+    budget: int,
+    max_batches: int,
+    *,
+    group_of: Optional[Callable[[Slot], object]] = None,
 ) -> List[List[Slot]]:
     """One wave's author batches: `order` packed greedily into at most
     `max_batches` batches of at most `budget` weighted words each.
@@ -223,21 +228,50 @@ def batch_by_budget(
     reorders and never splits a document; a slot heavier than the budget
     travels alone. Whatever is left once `max_batches` is reached is the next
     wave's. `weights` is `Lengths.weight_for` per rel_path.
+
+    When `group_of` is supplied (e.g. separating house forms, load-bearing
+    slots, and benign filler), a batch never straddles a group boundary — so
+    benign house forms or filler slots never share a batch with a load-bearing
+    slot and get silently upgraded from Sonnet to Opus.
     """
     if budget <= 0 or max_batches <= 0:
         raise ValueError(f"budget ({budget}) and max_batches ({max_batches}) must both be positive")
     batches: List[List[Slot]] = []
     current: List[Slot] = []
+    current_group: object = None
     load = 0
     for slot in order:
         weight = weights[slot.rel_path]
-        if current and load + weight > budget:
+        group = group_of(slot) if group_of is not None else None
+        boundary_crossed = bool(current) and group_of is not None and group != current_group
+        if current and (boundary_crossed or load + weight > budget):
             batches.append(current)
             if len(batches) == max_batches:
                 return batches
             current, load = [], 0
         current.append(slot)
+        current_group = group
         load += weight
     if current:
         batches.append(current)
     return batches
+
+
+def batch_by_count(
+    order: Sequence[Slot],
+    max_per_batch: int,
+    max_batches: int,
+    *,
+    group_of: Optional[Callable[[Slot], object]] = None,
+) -> List[List[Slot]]:
+    """Short-mode counterpart to `batch_by_budget`: packs `order` into at most
+    `max_batches` batches of at most `max_per_batch` slots each, breaking at
+    `group_of` boundaries when supplied so benign filler never rides on an Opus
+    load-bearing batch.
+    """
+    if max_per_batch <= 0 or max_batches <= 0:
+        raise ValueError(
+            f"max_per_batch ({max_per_batch}) and max_batches ({max_batches}) must both be positive"
+        )
+    unit_weights = {slot.rel_path: 1 for slot in order}
+    return batch_by_budget(order, unit_weights, max_per_batch, max_batches, group_of=group_of)

@@ -26,7 +26,21 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="synthvdr.qa", description="Run the room QA gates.")
     parser.add_argument("--room", type=Path, default=Path("."))
     parser.add_argument("--strict", action="store_true", help="treat skipped gates as failures")
+    parser.add_argument(
+        "--mid-build",
+        action="store_true",
+        help="between authoring waves: expect incomplete totals, uncreated section dirs, "
+        "later-wave xrefs declared in anchors.csv, unauthored canonical figures, unaudited "
+        "findings, and an unbuilt eval answer key; never combine with --strict",
+    )
     args = parser.parse_args(argv)
+    if args.strict and args.mid_build:
+        print(
+            "synthvdr.qa: --strict and --mid-build cannot be combined — --strict is the "
+            "release gate for a finished room",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         conf = load_room_conf(args.room / "room.conf")
@@ -44,10 +58,16 @@ def main(argv=None) -> int:
         print(f"synthvdr.qa: {exc}".replace("\n", " "), file=sys.stderr)
         return 2
 
-    print(f"{conf.get('ROOM_CODENAME')} — QA check")
+    label = "QA check (mid-build)" if args.mid_build else "QA check"
+    print(f"{conf.get('ROOM_CODENAME')} — {label}")
     print()
     ctx = GateContext(
-        room=args.room, conf=conf, findings=findings, distractors=distractors, strict=args.strict
+        room=args.room,
+        conf=conf,
+        findings=findings,
+        distractors=distractors,
+        strict=args.strict,
+        mid_build=args.mid_build,
     )
     return run_gates(ctx, ALL_GATES)
 

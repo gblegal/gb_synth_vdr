@@ -214,98 +214,20 @@ room — get the key name right now, not then. An undeclared dangling reference 
 defect, not a deliberate design choice, and the gate cannot tell the two apart unless you
 tell it first, in exactly this shape.
 
-## 5. Validate
+## 5. Validate and sync carrier count
 
-```python
-from pathlib import Path
-from synthvdr.roomconf import load_room_conf
-from synthvdr.schema import load_findings, load_distractors, validate, render_findings_md
-
-conf = load_room_conf(Path("room.conf"))
-f = load_findings(Path("_key/findings.yaml"))
-d = load_distractors(Path("_key/distractors.yaml"))
-errors = validate(f, d)
-print("\n".join(errors) if errors else "valid")
-Path("_key/findings.md").write_text(render_findings_md(f, conf.get("ROOM_CODENAME")))
+```bash
+python3 -m synthvdr findings-check --room . --sync-carriers
 ```
 
-Fix every error `validate` reports before proceeding — do not hand-wave past one because it
-looks cosmetic; each one corresponds to a real downstream gate that would otherwise fail
-much later, with far less context about why. `/vdr-qa`'s gate 17 runs this exact check again
-as an automated backstop, so an error left unfixed here does not ship silently — but a real
-error is far cheaper to fix now, before a single document exists, than after a full build.
+This runs every Gate-B structural check in one pass:
+- `synthvdr.schema.validate()` internal consistency (same check Gate 17 runs later);
+- `evidence_outside_sections()` — confirms every finding and distractor lands in a section declared in `SECTION_DIRS`;
+- In `DOC_LENGTH="long"` rooms — confirms no finding or distractor lands on a house form (move any hit to a derived contract in that subfolder; house forms are benign by rule);
+- Syncs `EXPECTED_KDP_CARRIERS` in `room.conf` in-place (never appending a duplicate key) to the exact count of distinct **markdown** evidence paths (`len([p for p in f.all_evidence_paths() if p.endswith(".md")])` — non-markdown evidence such as `.csv` registers cannot carry an annotation block);
+- Regenerates `_key/findings.md` from `_key/findings.yaml`.
 
-Then set `EXPECTED_KDP_CARRIERS` in `room.conf` to
-`len([p for p in f.all_evidence_paths() if p.endswith(".md")])` — the number of *distinct
-markdown* documents named across every finding's `source` and `corroboration` combined (a
-document corroborating two findings still counts once). **Edit the existing
-`EXPECTED_KDP_CARRIERS=` line — do not append a second one**: `load_room_conf` rejects a
-key set twice, by line number, rather than silently taking the last value.
-
-**Markdown only, not every evidence path**: `synthvdr.twin.build_flagged_tree` never
-annotates non-markdown evidence (a CSV register, say — there is nowhere in a CSV to append
-prose), so a `.csv` evidence path can never become a carrier, and counting it here sets the
-scalar too high by exactly the number of non-markdown evidence paths. Gate 8 then hard-FAILs
-with "`EXPECTED_KDP_CARRIERS=N` in room.conf is stale", pointing at `room.conf` when the
-real defect is this formula — this is the third time that exact collision has appeared in
-this project, fixed in the gate's code twice before and never in this instruction until now.
-Get the count from the loaded `FindingSet`, not by counting rows in the YAML by eye — a
-document shared between findings, or a non-markdown evidence path, both make an eyeballed
-count wrong in a different direction.
-
-Then check every evidence path lands in a section this room actually builds:
-
-```python
-from pathlib import Path
-from synthvdr.roomconf import load_room_conf
-from synthvdr.schema import evidence_outside_sections, load_distractors, load_findings
-
-conf = load_room_conf(Path("room.conf"))
-findings = load_findings(Path("_key/findings.yaml"))
-distractors = load_distractors(Path("_key/distractors.yaml"))
-
-stranded = evidence_outside_sections(findings, distractors, conf.get_list("SECTION_DIRS"))
-print(stranded or "every evidence path lands in a declared section")
-```
-
-Anything printed is a finding or distractor with nowhere to be planted, because the room
-does not build that section — `/vdr-scope` may have dropped it at `XS`/`S`. Fix it here, by
-rehoming the evidence or by rescoping the room, never later: the alternative is
-`build_flagged_tree` raising `TwinError` waves into the build, on a registry the user has
-already signed off.
-
-In a long room, check nothing lands on a house form — the target's unsigned standard terms, which
-every other contract in its subfolder is copied from:
-
-```python
-from pathlib import Path
-from synthvdr.domain import DEFAULT_DOMAIN_ROOT, load_domain
-from synthvdr.houseforms import families, house_form_paths
-from synthvdr.lengths import load_lengths
-from synthvdr.roomconf import doc_length, load_room_conf
-from synthvdr.schema import load_bearing_paths, load_distractors, load_findings
-from synthvdr.slots import read_slot_manifest
-
-conf = load_room_conf(Path("room.conf"))
-if doc_length(conf) == "long":
-    lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
-    slots = read_slot_manifest(Path("_key/anchors.csv"))
-    fams = families(slots, lengths)
-    evidence = load_bearing_paths(
-        load_findings(Path("_key/findings.yaml")), load_distractors(Path("_key/distractors.yaml"))
-    )
-    print(sorted(evidence & house_form_paths(fams)) or f"no evidence on any of {len(fams)} house forms")
-    print(f"{sum(1 for s in slots if lengths.row_for_rel_path(s.rel_path))} long-form agreement slots")
-else:
-    print("DOC_LENGTH short — no house forms")
-```
-
-Anything in the first list must move to one of that subfolder's later slots — a contract derived
-from the house form, where the finding is a negotiated deviation. A house form is benign by rule:
-a clause planted in it would be copied into every derived contract with evidence declared on none
-of them, and gate 22 fails the room. Long agreements are natural homes for clause-level findings,
-but do not steer every finding into one: length is fixed before this registry exists, and most
-long documents stay benign.
+Fix every reported error and re-run until it exits 0 before proceeding to Gate B.
 
 ## 6. Put the classifier's document list in the room — eval rooms only
 

@@ -596,11 +596,11 @@ def test_scope_skill_name_check_example_executes_without_a_nameerror(tmp_path, m
 
 
 def test_findings_skill_validate_example_executes_without_a_nameerror(tmp_path, monkeypatch):
-    """Final review, F10: the second `room_codename` NameError, in the Gate B validate
-    step — fixed by loading room.conf's ROOM_CODENAME instead of assuming a bound name.
-    Runs the shipped fence verbatim against a real room.conf plus the skill's own
-    findings.yaml/distractors.yaml examples (already proven to validate cleanly above).
-    """
+    """Step 5 runs `python3 -m synthvdr findings-check --room . --sync-carriers`,
+    which validates findings.yaml/distractors.yaml, syncs EXPECTED_KDP_CARRIERS,
+    and regenerates _key/findings.md using room.conf's ROOM_CODENAME."""
+    from synthvdr.__main__ import main
+
     path = ROOT / "skills" / "vdr-findings" / "SKILL.md"
     findings_yaml = find_example_by_top_level_key(yaml_examples(path), "findings", path)
     distractors_yaml = find_example_by_top_level_key(yaml_examples(path), "distractors", path)
@@ -608,11 +608,18 @@ def test_findings_skill_validate_example_executes_without_a_nameerror(tmp_path, 
     (tmp_path / "_key" / "findings.yaml").write_text(findings_yaml, encoding="utf-8")
     (tmp_path / "_key" / "distractors.yaml").write_text(distractors_yaml, encoding="utf-8")
     (tmp_path / "room.conf").write_text(
-        room_conf_text(ROOM_CODENAME="Project Example", FINDING_PREFIXES="ENV|FIN"), encoding="utf-8"
+        room_conf_text(
+            ROOM_CODENAME="Project Example",
+            FINDING_PREFIXES="ENV|FIN",
+            SECTION_DIRS="02_financial 11_environmental-hs",
+        ),
+        encoding="utf-8",
     )
-    block = find_example_by_marker(python_examples(path), "render_findings_md", path)
+    block = find_example_by_marker(bash_examples(path), "synthvdr findings-check", path)
+    argv = shlex.split(block.strip())
+    assert argv[:4] == ["python3", "-m", "synthvdr", "findings-check"]
     monkeypatch.chdir(tmp_path)
-    exec(compile(block, str(path), "exec"), {})
+    assert main(argv[3:]) == 0
     assert (tmp_path / "_key" / "findings.md").is_file()
     assert "Project Example" in (tmp_path / "_key" / "findings.md").read_text()
 
@@ -661,20 +668,22 @@ def test_package_skill_manifest_command_runs_and_produces_a_real_hash(xs_room, m
 
 
 def test_build_skill_consolidation_script_executes_and_regenerates_findings_md(tmp_path, monkeypatch):
-    """Runs /vdr-build's Step 3 consolidation script verbatim, against real inputs, and
-    confirms two things at once: `derive_prefix_for_workstream(pack.workstreams(), ...)`
-    (F2) works end to end against the real domain pack, and `_key/findings.md` is actually
-    regenerated (final review, F10 — previously written once at Gate B and never touched
-    again, so it silently went stale the first time a wave discovered a new finding).
-    """
+    """Runs /vdr-build's shipped Step 4 `python3 -m synthvdr wave-consolidate`
+    command against real inputs and confirms prefix derivation, `findings.md`
+    regeneration, and `EXPECTED_KDP_CARRIERS` sync all run end to end."""
+    from synthvdr.__main__ import main
+
     path = ROOT / "skills" / "vdr-build" / "SKILL.md"
-    block = find_example_by_marker(python_examples(path), "consolidate_wave_incoming(findings_doc", path)
+    block = find_example_by_marker(bash_examples(path), "synthvdr wave-consolidate", path)
+    argv = shlex.split(block.strip())
+    assert argv[:4] == ["python3", "-m", "synthvdr", "wave-consolidate"]
 
     (tmp_path / "_key" / "incoming").mkdir(parents=True)
     (tmp_path / "room.conf").write_text(
         room_conf_text(
             ROOM_CODENAME="Project Example",
             FINDING_PREFIXES="CORP|FIN|TAX|FING|COMM|IP|IT|PROP|EMPL|REG|ENV|INS|PEN|DATA|LIT|OPS|MGMT|TXN|ESG|JV",
+            EXPECTED_KDP_CARRIERS=1,
         ),
         encoding="utf-8",
     )
@@ -707,7 +716,7 @@ def test_build_skill_consolidation_script_executes_and_regenerates_findings_md(t
     )
 
     monkeypatch.chdir(tmp_path)
-    exec(compile(block, str(path), "exec"), {})
+    assert main(argv[3:]) == 0
 
     updated = load_findings(tmp_path / "_key" / "findings.yaml")
     assert {f.id for f in updated.findings} == {"ENV-1", "OPS-1"}
@@ -715,25 +724,22 @@ def test_build_skill_consolidation_script_executes_and_regenerates_findings_md(t
     findings_md = (tmp_path / "_key" / "findings.md").read_text()
     assert "OPS-1" in findings_md, "findings.md was not regenerated with the new discovery"
     assert "ENV-1" in findings_md
+    assert "EXPECTED_KDP_CARRIERS=2" in (tmp_path / "room.conf").read_text()
 
 
 def test_package_skill_subset_script_executes_against_a_real_room(xs_room, monkeypatch):
-    """Final review, F6/test-suite gap: runs the shipped Step 2 subset-building script
-    (embedded as a python3 -c heredoc inside a ```bash fence, so python_examples() alone
-    would miss it) against a real built fixture room, confirming subset_total is genuinely
-    derived from BLIND_TOTAL rather than a number retyped here, and that the derived subset
-    is complete.
-    """
+    """Runs /vdr-package's shipped Step 2 `python3 -m synthvdr subset` command
+    against a real built fixture room."""
+    from synthvdr.__main__ import main
+
     path = ROOT / "skills" / "vdr-package" / "SKILL.md"
-    bash_block = find_example_by_marker(bash_examples(path), "build_subset", path)
-    snippets = embedded_python_snippets(bash_block)
-    assert len(snippets) == 1, f"{path}: expected exactly one python3 -c snippet"
+    bash_block = find_example_by_marker(bash_examples(path), "synthvdr subset", path)
+    argv = shlex.split(bash_block.strip())
+    assert argv[:4] == ["python3", "-m", "synthvdr", "subset"]
 
     monkeypatch.chdir(xs_room)
-    namespace = {}
-    exec(compile(snippets[0], str(path), "exec"), namespace)
-    assert namespace["report"].complete
-    assert namespace["subset_total"] == min(40, max(50, 40 // 2))  # xs-room's BLIND_TOTAL is 40
+    assert main(argv[3:]) == 0
+    assert (xs_room / "subset" / ".synthvdr-subset").is_file()
 
 
 def test_findings_and_distractors_examples_in_skill_validate_cleanly(tmp_path):
@@ -805,18 +811,15 @@ def test_build_skill_states_the_findings_first_ordering_rule():
 
 
 def test_build_skill_names_which_gates_legitimately_fail_mid_build():
-    """Final review, F5: Step 6 used to run all seventeen gates every wave and Step 7
-    forbade proceeding on ANY failure, but gate 2 checks the room's FINISHED size
-    (fixed by /vdr-scope before authoring starts) against what has only been authored
-    so far — it must fail on every wave but the last for a multi-wave build (M/L/XL
-    all take more than one wave), so the documented stop condition was unsatisfiable
-    as written. This pins that the skill now names gate 2 (and gates 7/8's SKIP before
-    anchors are complete) as expected exceptions, rather than silently reintroducing
-    an impossible "clean on every wave" rule.
-    """
+    """Step 7 runs `python3 -m synthvdr.qa --room . --mid-build` and names
+    every gate whose input does not exist until authoring/packaging completes
+    (Gates 2, 6, 7 & 8, 9, 13, 15, 19), plus `## Anchors`."""
     body = (ROOT / "skills" / "vdr-build" / "SKILL.md").read_text()
-    assert "Multi-wave is the normal case" in body
-    assert "expected to FAIL on every wave except the last" in body
+    assert "--mid-build" in body
+    assert "Gate 2" in body
+    assert "Gate 6" in body
+    assert "Gate 9" in body
+    assert "Gate 13" in body
     assert "## Anchors" in body
 
 
@@ -1156,16 +1159,12 @@ def test_qa_skill_documents_strict_mode():
 
 
 def test_package_skill_subset_total_is_derived_not_hardcoded():
-    """Final review, F6: the skill hardcoded a subset total of 900 against a default room
-    of 200 documents, so build_subset's cap-at-what-exists behaviour made subset/ a byte
-    copy of the whole room and gate 11 passed trivially — a "bounded run" that was not
-    bounded at all, silently. Pins that the shipped script derives the total from the
-    room's own BLIND_TOTAL instead of a fixed number.
-    """
+    """Final review, F6: the skill must derive the subset bound from BLIND_TOTAL
+    via `synthvdr subset`, never hardcoding 900."""
     body = (ROOT / "skills" / "vdr-package" / "SKILL.md").read_text()
     assert "900" not in body
     assert "BLIND_TOTAL" in body
-    assert "subset_total" in body
+    assert "synthvdr subset" in body
 
 
 def test_package_skill_step_1_is_not_circular():
@@ -1647,15 +1646,10 @@ def test_build_skill_excepts_every_gate_that_cannot_pass_before_the_audit():
     )
 
     body = _read(ROOT / "skills" / "vdr-build" / "SKILL.md")
-    excepted = body[body.index("### 7. Run the gates") : body.index("### 8.")]
-    assert "Gate 15" in excepted, "gate 15 is not in the named mid-build exception list"
-    assert "Gate 19" in excepted, (
-        "gate 19 is not in the named mid-build exception list — an eval room's key is "
-        "written at package time, so every build wave necessarily fails it"
-    )
-    assert "four of the twenty-two gates" in excepted, (
-        "the exception list says how many gates it names; that count has drifted"
-    )
+    excepted = body[body.index("### 7. Run the QA gates") : body.index("### 8.")]
+    for gate in ("Gate 2", "Gate 6", "Gates 7 & 8", "Gate 9", "Gate 13", "Gate 15", "Gate 19"):
+        assert gate in excepted, f"{gate} is not documented under Step 7's --mid-build behaviour"
+    assert "--mid-build" in excepted
 
 
 def test_build_skill_names_real_room_conf_keys_for_the_author_invariants():
@@ -2369,15 +2363,12 @@ def test_package_skill_writes_scanned_csv_before_every_render():
     """The trap this feature already paid for once. `pdf.mjs` reads
     `_key/scanned.csv` ONCE, at startup; a room whose manifest is written
     afterwards renders every page as live text and reports no error at all.
-    Adding a second invocation is exactly the kind of edit that reorders a
-    step, so the ordering is pinned by character offset in the shipped file
-    rather than left to a reader's care.
     """
     text = PACKAGE_SKILL.read_text(encoding="utf-8")
-    csv_at = text.index("write_scanned_csv")
+    csv_at = text.index("synthvdr write-scanned")
     for match in PDF_MJS_INVOCATION.finditer(text):
         assert csv_at < match.start(), (
-            "a pdf.mjs invocation precedes write_scanned_csv — the renderer "
+            "a pdf.mjs invocation precedes `synthvdr write-scanned` — the renderer "
             "would read no manifest and silently produce a tree with no scans "
             "in it, which is the exact failure this feature exists to prevent"
         )
@@ -2467,7 +2458,7 @@ def test_scope_skill_invents_supporting_counterparties_in_long_mode():
 def test_findings_skill_checks_no_evidence_lands_on_a_house_form():
     text = _read(ROOT / "skills" / "vdr-findings" / "SKILL.md")
     step_5 = text[text.index("## 5. Validate"):text.index("## 6.")]
-    assert "house_form_paths" in step_5 and "load_bearing_paths" in step_5
+    assert "synthvdr findings-check" in step_5 and "house form" in step_5.lower()
 
 
 def test_package_skill_estimates_scan_size_before_any_render_in_a_long_room():
@@ -2578,22 +2569,31 @@ def _write_finished_house_forms(room, fams, lengths):
         )
 
 
+def _build_skill_argv(marker: str) -> List[str]:
+    block = find_example_by_marker(bash_examples(BUILD_SKILL), marker, BUILD_SKILL)
+    folded = re.sub(r"\\\n\s*", " ", block)
+    line = next(ln.strip() for ln in folded.splitlines() if marker in ln)
+    return shlex.split(line)
+
+
 def test_build_skill_long_wave_selection_puts_house_forms_first_then_seeds(tmp_path, monkeypatch, capsys):
+    from synthvdr.__main__ import main
     from synthvdr.houseforms import families, house_form_paths
     from synthvdr.lengths import load_lengths
     from synthvdr.slots import read_slot_manifest
 
     room = _long_m_room(tmp_path)
     monkeypatch.chdir(room)
-    fence = _fence_containing(_read(BUILD_SKILL), "# long mode: select, seed and brief this wave")
+    argv = _build_skill_argv("synthvdr wave-select")
+    assert argv[:4] == ["python3", "-m", "synthvdr", "wave-select"]
 
-    exec(compile(fence, "vdr-build long wave selection", "exec"), {})
+    assert main(argv[3:]) == 0
     first = capsys.readouterr().out
     assert "## Author 1" in first and "seeded 0 derived" in first
 
     # The canonical home of a fact-sheet figure is load-bearing in a long room too (gate 13
     # needs it early): after the house forms, it is the first slot batched.
-    assert "figure_homes" in fence
+    assert "--figure-home" in argv
     spa = "18_transaction/18.2_draft-spa/18.2.1_draft-spa-01.md"
     lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
     house = house_form_paths(families(read_slot_manifest(room / "_key" / "anchors.csv"), lengths))
@@ -2601,10 +2601,8 @@ def test_build_skill_long_wave_selection_puts_house_forms_first_then_seeds(tmp_p
     assert spa in batched, "the SPA (a canonical figure home) is not in the first wave"
     assert [path for path in batched if path not in house][0] == spa
 
-    # Each batch is headed with the model it runs on, by the same load-bearing rule Step 2
-    # states (Sonnet only when nothing in the batch is load-bearing; figure homes count, house
-    # forms do not), so the operator does not have to work it out. Here the SPA is the room's
-    # only load-bearing slot, so exactly the batch that holds it is Opus.
+    # Boundary-aware batching: house forms never share a batch with the load-bearing SPA, so
+    # ONLY the batch holding the SPA runs on Opus; every house-form and filler batch runs on Sonnet.
     headers = [line for line in first.splitlines() if line.startswith("## Author")]
     assert headers and all(h.endswith(("model: opus", "model: sonnet")) for h in headers), headers
     models = {}
@@ -2618,6 +2616,8 @@ def test_build_skill_long_wave_selection_puts_house_forms_first_then_seeds(tmp_p
     for header, paths in models.items():
         expected = "opus" if spa in paths else "sonnet"
         assert header.endswith(f"model: {expected}"), (header, spa in paths)
+        if spa in paths:
+            assert not (set(paths) & house), "benign house forms must not share an Opus batch with load-bearing slots"
     assert any(spa in paths and header.endswith("model: opus") for header, paths in models.items())
 
     lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
@@ -2626,24 +2626,18 @@ def test_build_skill_long_wave_selection_puts_house_forms_first_then_seeds(tmp_p
         path = room / "data-room" / fam.house_form.rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# Standard terms\n\n[Template — not for signature]\n\n[Customer name]\n")
-    exec(compile(fence, "vdr-build long wave selection", "exec"), {})
+    assert main(argv[3:]) == 0
     second = capsys.readouterr().out
-    # Final review Important 2: a house form under its band floor is not finished, so nothing
-    # is dispatched or seeded from it yet.
     assert "Derived contract" not in second and "seeded 0 derived" in second
 
     _write_finished_house_forms(room, fams, lengths)
-    exec(compile(fence, "vdr-build long wave selection", "exec"), {})
+    assert main(argv[3:]) == 0
     third = capsys.readouterr().out
     assert "Derived contract" in third and "seeded 0 derived" not in third
 
 
 def test_build_skill_long_wave_selection_says_when_anchors_are_complete(tmp_path, monkeypatch, capsys):
-    """Final review Important 1: a load-bearing derived contract waits for its house form while
-    filler fills the rest of the wave, so "the wave that first reaches past the load-bearing
-    block" is not anchors-complete in a long room. Recording `## Anchors` then runs Step 6 and
-    `build_flagged_tree` raises TwinError. The fence must say, and mark the load-bearing slots
-    Step 2 hands registry rows for."""
+    from synthvdr.__main__ import main
     from synthvdr.houseforms import families
     from synthvdr.lengths import load_lengths
     from synthvdr.slots import read_slot_manifest
@@ -2662,10 +2656,10 @@ def test_build_skill_long_wave_selection_says_when_anchors_are_complete(tmp_path
         "    substance: The customer may terminate on a change of control of the target.\n"
     )
     monkeypatch.chdir(room)
-    fence = _fence_containing(_read(BUILD_SKILL), "# long mode: select, seed and brief this wave")
+    argv = _build_skill_argv("synthvdr wave-select")
     verdict = "anchors complete with this wave:"
 
-    exec(compile(fence, "vdr-build long wave selection", "exec"), {})
+    assert main(argv[3:]) == 0
     first = capsys.readouterr().out.splitlines()
     verdicts = [line for line in first if line.startswith(verdict)]
     assert len(verdicts) == 1, first[-5:]
@@ -2674,21 +2668,22 @@ def test_build_skill_long_wave_selection_says_when_anchors_are_complete(tmp_path
 
     lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
     _write_finished_house_forms(room, families(read_slot_manifest(room / "_key" / "anchors.csv"), lengths), lengths)
-    exec(compile(fence, "vdr-build long wave selection", "exec"), {})
+    assert main(argv[3:]) == 0
     second = capsys.readouterr().out.splitlines()
     lines = [line for line in second if line.startswith(f"- {derived}")]
     assert len(lines) == 1 and "load-bearing" in lines[0], lines
     assert [line for line in second if line.startswith(verdict)] == [f"{verdict} yes"]
 
 
-def test_build_skill_length_check_refuses_a_changed_doc_length(tmp_path, monkeypatch):
-    # Review Focus 5.
+def test_build_skill_length_check_refuses_a_changed_doc_length(tmp_path, monkeypatch, capsys):
+    from synthvdr.__main__ import main
+
     room = _long_m_room(tmp_path)
     monkeypatch.chdir(room)
     (room / "_key" / "build-status.md").write_text("# Build status\n\n## Length\n\nshort\n")
-    fence = _fence_containing(_read(BUILD_SKILL), "# the length this room was built at")
-    with pytest.raises(SystemExit, match="DOC_LENGTH"):
-        exec(compile(fence, "vdr-build length check", "exec"), {})
+    argv = _build_skill_argv("synthvdr wave-select")
+    assert main(argv[3:]) == 2
+    assert "DOC_LENGTH" in capsys.readouterr().err
 
 
 def test_build_status_example_records_the_length():
@@ -2706,9 +2701,9 @@ def test_author_agent_carries_the_long_form_protocol():
 
 
 def test_build_skill_step_3_checks_every_derived_contract_against_its_house_form(tmp_path, monkeypatch, capsys):
-    """Final review Important 3: a derived contract whose changes all landed in blank-carrying
-    clauses fails gate 22 only at Step 7. Step 3 runs the same check beside the depth check,
-    so it is re-dispatched inside the wave that caused it."""
+    """Step 3 runs `python3 -m synthvdr wave-check`, which checks every derived
+    contract against its house form beside the depth check."""
+    from synthvdr.__main__ import main
     from synthvdr.houseforms import families
     from synthvdr.lengths import load_lengths
     from synthvdr.slots import read_slot_manifest
@@ -2723,28 +2718,29 @@ def test_build_skill_step_3_checks_every_derived_contract_against_its_house_form
         path = room / "data-room" / slot.rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(HOUSE)  # the house form, and an unedited seeded copy of it
-    step_3 = _read(BUILD_SKILL)
-    step_3 = step_3[step_3.index("### 3. Measure"):step_3.index("### 3.1")]
-    fence = _fence_containing(step_3, "# every derived contract against its house form")
+    argv = _build_skill_argv("synthvdr wave-check")
+    assert argv[:4] == ["python3", "-m", "synthvdr", "wave-check"]
 
-    exec(compile(fence, "vdr-build step 3 derivation check", "exec"), {})
+    assert main(argv[3:]) == 1
 
     out = capsys.readouterr().out
     assert fam.derived[0].rel_path in out and "blank" in out, out
-    assert fam.house_form.rel_path + ":" not in out
+    assert f"derivation: {fam.house_form.rel_path}:" not in out
 
 
 def test_build_skill_step_3_depth_fence_holds_a_long_agreement_to_its_band_floor(tmp_path, monkeypatch, capsys):
-    """Gate 10 passes `lengths` in a long room; the mid-wave check is 'gate 10's own check' and
-    must too, or a 3,000-word principal agreement passes the wave against its 10,000 floor."""
+    """`python3 -m synthvdr wave-check` passes `lengths` in a long room, holding
+    a principal agreement to its 10,000-word floor."""
+    from synthvdr.__main__ import main
+
     room = _long_m_room(tmp_path)
     monkeypatch.chdir(room)
     doc = room / "data-room" / "05_commercial" / "5.1_customer-contracts" / "5.1.2_customer-contracts-02.md"
     doc.parent.mkdir(parents=True)
     doc.write_text("The parties agree to the terms set out in this agreement. " * 300)  # 3,000 words
-    fence = _fence_containing(_read(BUILD_SKILL), "# gate 10's own check, in either length mode")
+    argv = _build_skill_argv("synthvdr wave-check")
 
-    exec(compile(fence, "vdr-build step 3 depth check", "exec"), {})
+    assert main(argv[3:]) == 1
 
     out = capsys.readouterr().out
     assert "5.1.2: " in out and "floor 10000" in out
@@ -2777,18 +2773,20 @@ def test_author_agent_long_form_items_close_the_final_review_minors():
 def test_build_skill_length_check_reads_a_formatted_length(tmp_path, monkeypatch):
     """Final review M6: an orchestrator that writes `long` or **long** under ## Length must not
     be refused a long room it built long."""
+    from synthvdr.__main__ import main
+
     room = _long_m_room(tmp_path)
     monkeypatch.chdir(room)
-    fence = _fence_containing(_read(BUILD_SKILL), "# the length this room was built at")
+    argv = _build_skill_argv("synthvdr wave-select")
     for recorded in ("`long`", "**long**"):
         (room / "_key" / "build-status.md").write_text(f"# Build status\n\n## Length\n\n{recorded}\n")
-        exec(compile(fence, "vdr-build length check", "exec"), {})
+        assert main(argv[3:]) == 0
 
 
 def test_build_skill_step_8_writes_the_length_at_wave_1():
     text = _read(BUILD_SKILL)
     step_8 = text[text.index("### 8. Update the build status"):text.index("## After the last wave")]
-    assert "At wave 1, also write `## Length` with the room's DOC_LENGTH (see Resume)." in " ".join(step_8.split())
+    assert "At wave 1, also write `## Length` with the room's DOC_LENGTH" in " ".join(step_8.split())
 
 
 def test_docs_name_gates_21_and_22_where_the_gates_are_listed():
