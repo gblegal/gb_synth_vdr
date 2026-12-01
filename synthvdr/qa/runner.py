@@ -24,11 +24,15 @@ worth mentioning.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List
+from typing import Callable, Dict, List, Optional, Tuple
 
+from ..domain import DEFAULT_DOMAIN_ROOT, DomainPack, load_domain
+from ..lengths import Lengths, load_lengths
 from ..roomconf import room_files
+from ..slots import Slot, read_anchors_csv, read_slot_manifest
+from ..text import strip_annotation, wordcount as count_words
 
 PASS, FAIL, SKIP, WARN = "PASS", "FAIL", "SKIP", "WARN"
 
@@ -92,6 +96,15 @@ class GateContext:
     distractors: list
     strict: bool = False
     mid_build: bool = False
+    _blind_files_cache: Optional[List[Path]] = field(default=None, init=False, repr=False)
+    _text_cache: Dict[Path, Tuple[str, bool]] = field(default_factory=dict, init=False, repr=False)
+    _lower_cache: Dict[Path, str] = field(default_factory=dict, init=False, repr=False)
+    _wordcount_cache: Dict[Tuple[Path, str], int] = field(default_factory=dict, init=False, repr=False)
+    _blind_md_texts_cache: Optional[Dict[str, str]] = field(default=None, init=False, repr=False)
+    _domain_cache: Optional[DomainPack] = field(default=None, init=False, repr=False)
+    _lengths_cache: Optional[Lengths] = field(default=None, init=False, repr=False)
+    _anchors_tiers_cache: Optional[Dict[str, str]] = field(default=None, init=False, repr=False)
+    _anchors_slots_cache: Optional[List[Slot]] = field(default=None, init=False, repr=False)
 
     @property
     def blind_root(self) -> Path:
@@ -105,9 +118,25 @@ class GateContext:
     def key_root(self) -> Path:
         return self.room / self.conf.get("KEY_ROOT")
 
+    def invalidate_cache(self) -> None:
+        """Drop all cached walks, file reads, and metadata."""
+        self._blind_files_cache = None
+        self._text_cache.clear()
+        self._lower_cache.clear()
+        self._wordcount_cache.clear()
+        self._blind_md_texts_cache = None
+        self._domain_cache = None
+        self._lengths_cache = None
+        self._anchors_tiers_cache = None
+        self._anchors_slots_cache = None
+
     def blind_files(self) -> List[Path]:
         """Every file under BLIND_TREE but Finder's .DS_Store
         (roomconf.FINDER_LITTER), unfiltered by suffix.
+
+        Cached for the life of the context so running all twenty-two gates
+        walks BLIND_TREE once rather than fourteen times. Returns a shallow
+        list copy so callers cannot mutate the cache.
 
         Suffix filtering is the CALLER's job, not this method's — different
         gates care about different suffixes, and the leak sweeps (gates 3, 4,
@@ -117,9 +146,95 @@ class GateContext:
         with this same `rglob("*") if p.is_file()` shape must keep the filter
         gate 2 applies, or it counts the marker as a document.
         """
-        if not self.blind_root.is_dir():
-            return []
-        return room_files(self.blind_root)
+        if self._blind_files_cache is None:
+            if not self.blind_root.is_dir():
+                self._blind_files_cache = []
+            else:
+                self._blind_files_cache = room_files(self.blind_root)
+        return list(self._blind_files_cache)
+
+    def read_text_lossy(self, path: Path) -> Tuple[str, bool]:
+        """Read `path` as UTF-8, falling back to errors='replace', cached on
+        this context. Returns `(text, needed_fallback)` and still raises
+        `OSError` if the file cannot be opened."""
+        cached = self._text_cache.get(path)
+        if cached is not None:
+            return cached
+        try:
+            result = (path.read_text(encoding="utf-8"), False)
+        except UnicodeDecodeError:
+            result = (path.read_text(encoding="utf-8", errors="replace"), True)
+        self._text_cache[path] = result
+        return result
+
+    def read_text(self, path: Path) -> str:
+        """Read `path` strictly as UTF-8, reusing the shared cache whenever
+        it was already decoded cleanly."""
+        cached = self._text_cache.get(path)
+        if cached is not None and not cached[1]:
+            return cached[0]
+        text = path.read_text(encoding="utf-8")
+        self._text_cache[path] = (text, False)
+        return text
+
+    def read_text_lower(self, path: Path) -> str:
+        """Cached `text.lower()` for `path` (decoded via `read_text_lossy`)."""
+        lowered = self._lower_cache.get(path)
+        if lowered is None:
+            text, _ = self.read_text_lossy(path)
+            lowered = text.lower()
+            self._lower_cache[path] = lowered
+        return lowered
+
+    def doc_wordcount(self, path: Path, flag_string: str) -> int:
+        """Cached `wordcount(strip_annotation(text, flag_string))` for `path`,
+        shared across Gate 10 (depth lint) and Gate 21 (repetition)."""
+        key = (path, flag_string)
+        cached = self._wordcount_cache.get(key)
+        if cached is None:
+            cached = count_words(strip_annotation(self.read_text(path), flag_string))
+            self._wordcount_cache[key] = cached
+        return cached
+
+    def blind_md_texts(self) -> Dict[str, str]:
+        """Cached `{rel_posix: text}` for every `.md` file under BLIND_TREE."""
+        if self._blind_md_texts_cache is None:
+            self._blind_md_texts_cache = {
+                p.relative_to(self.blind_root).as_posix(): self.read_text(p)
+                for p in self.blind_files()
+                if p.suffix == ".md"
+            }
+        return dict(self._blind_md_texts_cache)
+
+    def domain(self) -> DomainPack:
+        """Cached default domain pack."""
+        if self._domain_cache is None:
+            self._domain_cache = load_domain(DEFAULT_DOMAIN_ROOT)
+        return self._domain_cache
+
+    def lengths(self) -> Lengths:
+        """Cached length bands for the default domain pack."""
+        if self._lengths_cache is None:
+            self._lengths_cache = load_lengths(DEFAULT_DOMAIN_ROOT, self.domain())
+        return self._lengths_cache
+
+    def anchors_tiers(self) -> Optional[Dict[str, str]]:
+        """Cached `slot_id -> tier` from `_key/anchors.csv`, or None if absent."""
+        anchors = self.key_root / "anchors.csv"
+        if not anchors.is_file():
+            return None
+        if self._anchors_tiers_cache is None:
+            self._anchors_tiers_cache = read_anchors_csv(anchors)
+        return self._anchors_tiers_cache
+
+    def anchors_slots(self) -> Optional[List[Slot]]:
+        """Cached slot manifest from `_key/anchors.csv`, or None if absent."""
+        anchors = self.key_root / "anchors.csv"
+        if not anchors.is_file():
+            return None
+        if self._anchors_slots_cache is None:
+            self._anchors_slots_cache = read_slot_manifest(anchors)
+        return self._anchors_slots_cache
 
 
 def _one_line(text: str) -> str:

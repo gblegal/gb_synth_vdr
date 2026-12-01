@@ -4,12 +4,19 @@ answer-key validation, and the eval room's classification key."""
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Dict, List, Set
 
-from ..answer_key import ANSWER_KEY_NAME, AnswerKeyError, answer_key_records
-from ..domain import DEFAULT_DOMAIN_ROOT, DomainError, load_domain
+from ..answer_key import (
+    ANSWER_KEY_NAME,
+    VOCABULARY_NAME,
+    AnswerKeyError,
+    answer_key_records,
+    load_vocabulary,
+)
+from ..domain import DomainError
 from ..namecheck import section_rows
 from ..roomconf import RoomConfError
 from ..schema import validate as validate_answer_key
@@ -21,7 +28,7 @@ def gate_11_subset(ctx):
     subset_dir = ctx.room / "subset"
     if not subset_dir.is_dir():
         return skip("11", "subset reconciliation", "subset/ not built")
-    report = check_subset(ctx.findings, subset_dir)
+    report = check_subset(ctx.findings, subset_dir, ctx.distractors)
     if not report.complete:
         return fail("11", "subset reconciliation", truncated(report.errors))
     return ok(
@@ -178,6 +185,9 @@ def _isolated_contains(needle: str, haystack: str) -> bool:
         start = idx + 1
 
 
+_WORD_RUN = re.compile(r"[^\W_]+")
+
+
 def _runs(text: str) -> Set[str]:
     """Every maximal run of characters `_would_extend_a_token` holds together.
 
@@ -187,9 +197,28 @@ def _runs(text: str) -> Set[str]:
     not to extend it. So every run of a figure is a run of any document that
     holds it, and a document lacking one of them cannot hold it — which is
     what lets gate 13 search only the documents that might.
+
+    Every Unicode code point with `isdecimal() or isalpha()` lies in `[^\\W_]`,
+    so extracting unique `[^\\W_]+` spans in C and splitting only the rare
+    non-ASCII tokens containing non-decimal numeric characters (such as
+    footnote superscripts "¹", "²") yields the exact same token set without
+    allocating a translated copy of the whole document.
     """
-    separators = {ord(ch): " " for ch in set(text) if not _would_extend_a_token(ch)}
-    return set(text.translate(separators).split())
+    out: Set[str] = set()
+    for token in set(_WORD_RUN.findall(text)):
+        if token.isascii():
+            out.add(token)
+            continue
+        buf: List[str] = []
+        for ch in token:
+            if ch.isdecimal() or ch.isalpha():
+                buf.append(ch)
+            elif buf:
+                out.add("".join(buf))
+                buf.clear()
+        if buf:
+            out.add("".join(buf))
+    return out
 
 
 def _room_search(texts: List[str]):
@@ -256,7 +285,7 @@ def gate_13_fact_sheet(ctx):
         if _has_canonical_figures_heading(text):
             return skip("13", "fact-sheet reconciliation", _diagnose_malformed_table(text))
         return skip("13", "fact-sheet reconciliation", "no '## Canonical figures' table in fact sheet")
-    in_room = _room_search([p.read_text(encoding="utf-8", errors="ignore") for p in files])
+    in_room = _room_search([ctx.read_text_lossy(p)[0] for p in files])
     problems = []
     missing_mid_build = []
     mid_build = getattr(ctx, "mid_build", False)
@@ -316,14 +345,24 @@ def gate_15_discoverability(ctx):
         return skip("15", "discoverability audit", f"{ctx.blind_root} absent or empty")
     unreachable = [f.id for f in findings if f.discoverable_from_blind is False]
     unaudited = [f.id for f in findings if f.discoverable_from_blind is None]
-    if getattr(ctx, "mid_build", False) and not unreachable and unaudited:
+    invalid = [
+        f"{f.id} ({f.discoverable_from_blind!r})"
+        for f in findings
+        if not (f.discoverable_from_blind is None or isinstance(f.discoverable_from_blind, bool))
+    ]
+    if getattr(ctx, "mid_build", False) and not unreachable and not invalid and unaudited:
         return skip(
             "15",
             "discoverability audit",
             f"mid-build: {len(unaudited)} finding(s) await post-build vdr-auditor",
         )
-    if unreachable or unaudited:
+    if unreachable or unaudited or invalid:
         parts = []
+        if invalid:
+            parts.append(
+                f"non-boolean discoverable_from_blind: {truncated(invalid, sep=', ')} — "
+                "must be YAML boolean true/false or null, not a string"
+            )
         if unreachable:
             parts.append(f"not reachable from the blind room: {truncated(unreachable, sep=', ')}")
         if unaudited:
@@ -443,8 +482,10 @@ def gate_19_eval_answer_key(ctx):
         )
 
     try:
+        vocab_path = ctx.key_root / VOCABULARY_NAME
+        vocabulary = load_vocabulary(vocab_path) if vocab_path.is_file() else None
         expected = answer_key_records(
-            ctx.room, ctx.conf, load_domain(DEFAULT_DOMAIN_ROOT)
+            ctx.room, ctx.conf, ctx.domain(), vocabulary=vocabulary
         )
     except (AnswerKeyError, DomainError) as exc:
         return fail(

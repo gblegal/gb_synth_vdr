@@ -273,13 +273,18 @@ def _is_structure(match: re.Match, line: str) -> bool:
     return len(words) <= _LABEL_MAX_WORDS and (text.endswith(":") or after.startswith(":"))
 
 
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+_DIGITS = re.compile(r"\d+")
+_NUM_LABEL = re.compile(r"^#(\.#)*\.?\s")
+
+
 def _cells(row: str) -> List[str]:
     row = row.strip()
     if row.startswith("|"):
         row = row[1:]
     if row.endswith("|") and not row.endswith("\\|"):
         row = row[:-1]
-    return re.split(r"(?<!\\)\|", row)
+    return _CELL_SPLIT.split(row)
 
 
 def _is_totals_row(cells: List[str]) -> bool:
@@ -377,8 +382,8 @@ def _line_item(number: int, line: str, title_block: bool = False) -> Optional[_I
         and len(label_text.split()) <= _LABEL_MAX_WORDS
         and line[first.end():].strip(" .:")
     ):
-        key = re.sub(r"\d+", "#", label_text.lower())
-        if re.match(r"^#(\.#)*\.?\s", key):
+        key = _DIGITS.sub("#", label_text.lower())
+        if _NUM_LABEL.match(key):
             key = "#" + key[-1]
         group = ("label", shape, key)
         matches = matches[1:]
@@ -520,12 +525,21 @@ def italic_notes(text: str, own_slot: str, known_slots: Iterable[str]) -> List[N
     unlabelled filing note all count. An italic run-in label with roman text
     after it ("*Reply:* the matter is at 5.1.3") is not a note.
     """
-    known = set(known_slots)
+    known = (
+        known_slots
+        if isinstance(known_slots, (set, frozenset, dict))
+        else set(known_slots)
+    )
+    if "*" not in text and "_" not in text:
+        return []
     notes: List[Note] = []
     paragraph: List[Tuple[int, str]] = []
+    skip_para = False
     in_fence = False
 
     def close():
+        nonlocal skip_para
+        skip_para = False
         if paragraph:
             joined = " ".join(part.strip() for _, part in paragraph)
             match = _ITALIC_NOTE.match(joined)
@@ -545,15 +559,21 @@ def italic_notes(text: str, own_slot: str, known_slots: Iterable[str]) -> List[N
             close()
             in_fence = not in_fence
             continue
+        if in_fence:
+            continue
         line = _normalise(raw)
         if (
-            in_fence
-            or not line.strip()
+            not line.strip()
             or line.startswith("|")
             or _HEADING.match(line)
             or _THEMATIC_BREAK.match(line)
         ):
             close()
+            continue
+        if skip_para:
+            continue
+        if not paragraph and not line.startswith(("*", "_")):
+            skip_para = True
             continue
         paragraph.append((number, line))
     close()
@@ -765,14 +785,18 @@ def _clip(text: str, limit: int = 60) -> str:
 
 
 def scan_room(
-    blind_root: Path, roles: Dict[str, List[Role]], thresholds: Thresholds = THRESHOLDS
+    blind_root: Path,
+    roles: Dict[str, List[Role]],
+    thresholds: Thresholds = THRESHOLDS,
+    texts: Optional[Dict[str, str]] = None,
 ) -> TellReport:
     """All three checks over every markdown document under `blind_root`."""
-    texts = {
-        path.relative_to(blind_root).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(blind_root.rglob("*.md"))
-        if path.is_file()
-    }
+    if texts is None:
+        texts = {
+            path.relative_to(blind_root).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted(blind_root.rglob("*.md"))
+            if path.is_file()
+        }
     slot_paths = {_slot(rel): rel for rel in texts if SLOT_REF.fullmatch(_slot(rel))}
     dates = {rel: document_date(texts[rel]) for rel in roles if rel in texts}
 
@@ -806,10 +830,11 @@ def gate_20_tells(ctx, thresholds: Thresholds = THRESHOLDS):
     roles = evidence_roles(ctx.findings, ctx.distractors)
     if not roles:
         return skip("20", NAME, "no findings or distractors in the answer key — no evidence to tell apart")
-    if not any(p.suffix == ".md" for p in ctx.blind_files()):
+    md_texts = ctx.blind_md_texts()
+    if not md_texts:
         return skip("20", NAME, f"{ctx.blind_root} absent or holds no markdown")
 
-    report = scan_room(ctx.blind_root, roles, thresholds)
+    report = scan_room(ctx.blind_root, roles, thresholds, texts=md_texts)
     backward, lateral, habit = (
         sum(1 for p in report.pointers if p.direction == kind) for kind in (BACKWARD, LATERAL, HABIT)
     )

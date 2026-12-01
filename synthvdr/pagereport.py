@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from .lengths import Lengths
-from .qa.depth import wordcount
+from .text import wordcount
 
 # /Type /Page but not /Type /Pages (the page-tree node).
 _PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![A-Za-z])")

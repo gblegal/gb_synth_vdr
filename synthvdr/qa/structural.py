@@ -8,7 +8,6 @@ import yaml
 
 from ..index_build import count_slots, render_index
 from ..roomconf import RoomConfError
-from ..slots import read_anchors_csv
 from ..twin import is_valid_twin, split_twin
 from .runner import fail, ok, skip, truncated, warn
 
@@ -18,7 +17,7 @@ def gate_01_index(ctx):
     index_src = ctx.key_root / "index-src"
     if not index_path.is_file() or not index_src.is_dir():
         return skip("1", "index count and regeneration", "index.md or _key/index-src/ absent")
-    text = index_path.read_text(encoding="utf-8")
+    text = ctx.read_text(index_path)
     expected = ctx.conf.get_int("INDEX_TOTAL")
     found = count_slots(text)
     if found != expected:
@@ -143,7 +142,7 @@ def gate_07_twin_diff(ctx):
                 bad.append(f"{rel}: non-markdown twin differs")
             continue
         if not is_valid_twin(
-            blind.read_text(encoding="utf-8"), flagged.read_text(encoding="utf-8"), flag_string
+            ctx.read_text(blind), ctx.read_text(flagged), flag_string
         ):
             bad.append(f"{rel}: flagged twin is not blind + appended block")
     if bad:
@@ -256,7 +255,7 @@ def gate_08_carrier_census(ctx):
     actual_ids_by_path = {}
     for path in ctx.flagged_root.rglob("*.md"):
         rel = path.relative_to(ctx.flagged_root).as_posix()
-        _, block = split_twin(path.read_text(encoding="utf-8"), flag_string)
+        _, block = split_twin(ctx.read_text(path), flag_string)
         if block is not None:
             actual_ids_by_path[rel] = _claimed_ids(block)
     actual_carriers = set(actual_ids_by_path)
@@ -432,10 +431,10 @@ def gate_09_xrefs(ctx):
             if SLOT_REF.fullmatch(candidate):
                 known.add(candidate)
     if getattr(ctx, "mid_build", False):
-        anchors_path = ctx.key_root / "anchors.csv"
-        if anchors_path.is_file():
+        tiers = ctx.anchors_tiers()
+        if tiers is not None:
             known.update(
-                slot_id for slot_id in read_anchors_csv(anchors_path) if SLOT_REF.fullmatch(slot_id)
+                slot_id for slot_id in tiers if SLOT_REF.fullmatch(slot_id)
             )
     gaps_path = ctx.key_root / "gaps.yaml"
     allowed = set()
@@ -447,7 +446,7 @@ def gate_09_xrefs(ctx):
         if path.suffix != ".md":
             continue
         own = path.stem.split("_", 1)[0]
-        text = path.read_text(encoding="utf-8")
+        text = ctx.read_text(path)
         for match in SLOT_REF.finditer(text):
             if is_clause_number(text, match.start()):
                 continue

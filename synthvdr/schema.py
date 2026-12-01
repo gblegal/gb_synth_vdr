@@ -12,6 +12,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 import yaml
 
+from .jsonschema import validate_against_schema
+
 SEVERITIES = ("critical", "high", "medium", "low")
 
 
@@ -84,11 +86,22 @@ def _load_yaml(path: Path) -> dict:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise SchemaError(f"{path}: not valid YAML — {exc}") from exc
-    return doc or {}
+    if doc is None:
+        return {}
+    if not isinstance(doc, dict):
+        raise SchemaError(f"{path}: root must be a mapping, got {type(doc).__name__}")
+    return doc
 
 
 def load_findings(path: Path) -> FindingSet:
     doc = _load_yaml(path)
+    if doc:
+        schema_errors = validate_against_schema(doc, "findings.schema.json")
+        if schema_errors:
+            raise SchemaError(
+                f"{path}: does not match findings.schema.json — "
+                + "; ".join(schema_errors[:5])
+            )
     rows = doc.get("findings") or []
     findings: List[Finding] = []
     seen: Set[str] = set()
@@ -124,6 +137,13 @@ def load_findings(path: Path) -> FindingSet:
 
 def load_distractors(path: Path) -> List[Distractor]:
     doc = _load_yaml(path)
+    if doc:
+        schema_errors = validate_against_schema(doc, "distractors.schema.json")
+        if schema_errors:
+            raise SchemaError(
+                f"{path}: does not match distractors.schema.json — "
+                + "; ".join(schema_errors[:5])
+            )
     rows = doc.get("distractors") or []
     out: List[Distractor] = []
     seen: Set[str] = set()

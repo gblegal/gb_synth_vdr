@@ -635,13 +635,15 @@ def _run_subset(args) -> int:
     from .subset import SubsetError, build_subset
 
     try:
-        conf, findings, _ = _load_room(args.room)
+        conf, findings, distractors = _load_room(args.room)
         blind_total = conf.get_int("BLIND_TOTAL")
         subset_total = (
             args.total if args.total is not None else min(blind_total, max(50, blind_total // 2))
         )
         out = args.out if args.out.is_absolute() else args.room / args.out
-        report = build_subset(args.room, conf, findings, subset_total, out)
+        report = build_subset(
+            args.room, conf, findings, subset_total, out, distractors=distractors
+        )
     except (RoomConfError, SchemaError, SubsetError, OSError) as exc:
         return _refuse("subset", exc)
     print(report)
