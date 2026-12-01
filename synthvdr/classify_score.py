@@ -260,6 +260,47 @@ def load_classification_key(
     return _records_from_rows(rows, str(key_path))
 
 
+def normalize_render_classification_output(
+    output: ClassificationOutput, render_extension: Optional[str]
+) -> ClassificationOutput:
+    """Map `source_path` entries ending in `render_extension` (e.g. '.pdf' or
+    '.docx') back to '.md' when provenance has already verified the output came
+    from a recorded render tree. Gate 16 guarantees render slots mirror the
+    blind markdown slots 1:1; collisions after normalisation are refused rather
+    than silently overwritten.
+    """
+    if not render_extension:
+        return output
+    ext = render_extension.lower()
+    seen: Dict[str, str] = {}
+    records: List[ClassificationRecord] = []
+    for record in output.records:
+        path = record.source_path
+        if path.lower().endswith(ext):
+            mapped = path[: -len(ext)] + ".md"
+        else:
+            mapped = path
+        if mapped in seen:
+            raise ClassificationOutputError(
+                f"{output.tool}: both {seen[mapped]!r} and {path!r} normalise to "
+                f"{mapped!r} — remove one before scoring"
+            )
+        seen[mapped] = path
+        records.append(
+            ClassificationRecord(
+                source_path=mapped,
+                document_type=record.document_type,
+                primary_workstream=record.primary_workstream,
+                secondary_workstreams=record.secondary_workstreams,
+                sent_to_all_workstreams=record.sent_to_all_workstreams,
+                unsure=record.unsure,
+            )
+        )
+    return ClassificationOutput(
+        tool=output.tool, room_hash=output.room_hash, records=records
+    )
+
+
 def score_classification(
     output: ClassificationOutput, key: List[ClassificationRecord]
 ) -> ClassificationScorecard:

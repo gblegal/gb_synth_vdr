@@ -76,7 +76,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import yaml
 
-from .manifest import MANIFEST_NAME
+from .manifest import MANIFEST_NAME, RENDER_SUFFIXES
 from .schema import SEVERITIES, Distractor, FindingSet
 
 
@@ -142,20 +142,66 @@ class ProvenanceStatus:
     """The outcome of check_provenance() for a run that was allowed to proceed.
 
     verified is True only when both room_hash and the manifest's content_hash
-    were present and equal. detail is a human-readable sentence naming what
-    was compared, or what was missing — it is what render_scorecard shows, so
-    it must stand on its own without the caller having to explain further.
+    (or one of its recorded `renders` entries) were present and equal.
+    `matched_render` and `render_extension` are populated when the match came
+    from a recorded render tree (e.g. `"data-room-pdf"`, `".pdf"`), so the
+    scorer can normalise `.pdf`/`.docx` citations back to `.md` automatically.
     """
 
     verified: bool
     detail: str
+    matched_render: Optional[str] = None
+    render_extension: Optional[str] = None
 
 
 _MANIFEST_RELATIVE_PATH = Path("_key") / MANIFEST_NAME
 
 
+def _extension_for_render_name(render_name: str, entry: dict) -> Optional[str]:
+    ext = entry.get("extension")
+    if isinstance(ext, str) and ext.startswith("."):
+        return ext
+    for suffix, extension in sorted(RENDER_SUFFIXES.items(), key=lambda kv: -len(kv[0])):
+        if render_name.endswith(suffix):
+            return extension
+    return None
+
+
+def normalize_render_output(
+    output: ToolOutput, render_extension: Optional[str]
+) -> ToolOutput:
+    """Map cited paths ending in `render_extension` (e.g. '.pdf' or '.docx')
+    back to '.md' when provenance has already verified the output came from a
+    recorded render tree. Gate 16 guarantees render slots mirror the blind
+    markdown slots 1:1; non-matching suffixes (e.g. '.csv', '.md') stay intact.
+    """
+    if not render_extension:
+        return output
+    ext = render_extension.lower()
+
+    def _norm(path: str) -> str:
+        if path.lower().endswith(ext):
+            return path[: -len(ext)] + ".md"
+        return path
+
+    return ToolOutput(
+        tool=output.tool,
+        room_hash=output.room_hash,
+        findings=[
+            ToolFinding(
+                title=f.title,
+                severity=f.severity,
+                documents=[_norm(doc) for doc in f.documents],
+                summary=f.summary,
+            )
+            for f in output.findings
+        ],
+    )
+
+
 def check_provenance(room: Path, output, manifest_path=None) -> ProvenanceStatus:
-    """Compare `output.room_hash` against a manifest's content_hash.
+    """Compare `output.room_hash` against a manifest's content_hash or any
+    recorded render tree under `manifest["renders"]`.
 
     `output` is any tool output carrying a `room_hash` attribute — the
     findings ToolOutput above, or classify_score.ClassificationOutput. The
@@ -170,16 +216,16 @@ def check_provenance(room: Path, output, manifest_path=None) -> ProvenanceStatus
     run against the clean room's manifest could only ever mismatch, which
     is why a twin run used to be permanently unverifiable.
 
-    - Manifest present, both hashes non-empty, and they differ: raises
+    - Manifest present, both hashes non-empty, and `output.room_hash` matches
+      neither `content_hash` nor any recorded render entry: raises
       ProvenanceError. This is the one case that must never silently produce
       a scorecard — scoring a report against the wrong room's answer key
       yields a confident, precise, entirely meaningless result.
     - Manifest absent, unreadable, or either hash empty: returns an
-      unverified ProvenanceStatus naming what was missing. This is the
-      normal case today, since /vdr-package (which writes the manifest)
-      is a later step in this project's build order.
-    - Manifest present and both hashes present and equal: returns a
-      verified ProvenanceStatus.
+      unverified ProvenanceStatus naming what was missing.
+    - Manifest present and `output.room_hash` matches `content_hash` or a
+      recorded render: returns a verified ProvenanceStatus (naming the matched
+      render and its extension when it matched a render tree).
     """
     if manifest_path is None:
         manifest_path = room / _MANIFEST_RELATIVE_PATH
@@ -217,17 +263,40 @@ def check_provenance(room: Path, output, manifest_path=None) -> ProvenanceStatus
             f"it could not be checked against {shown}'s content_hash "
             f"({manifest_hash!r}).",
         )
-    if output.room_hash != manifest_hash:
-        raise ProvenanceError(
-            f"tool output room_hash {output.room_hash!r} does not match this room's "
-            f"{shown} content_hash {manifest_hash!r} — the output was "
-            "produced against a different room; refusing to score it against this "
-            "room's answer key."
+    if output.room_hash == manifest_hash:
+        return ProvenanceStatus(
+            True,
+            f"provenance verified — room_hash matches {shown}'s "
+            f"content_hash ({manifest_hash!r}).",
         )
-    return ProvenanceStatus(
-        True,
-        f"provenance verified — room_hash matches {shown}'s "
-        f"content_hash ({manifest_hash!r}).",
+
+    renders = manifest.get("renders") if isinstance(manifest, dict) else None
+    render_names: List[str] = []
+    if isinstance(renders, dict):
+        for render_name in sorted(renders):
+            entry = renders[render_name]
+            if not isinstance(entry, dict):
+                continue
+            render_hash = entry.get("content_hash") or ""
+            if render_hash:
+                render_names.append(render_name)
+            if render_hash and output.room_hash == render_hash:
+                return ProvenanceStatus(
+                    True,
+                    f"provenance verified — room_hash matches {shown}'s render "
+                    f"{render_name!r} ({render_hash!r}).",
+                    matched_render=render_name,
+                    render_extension=_extension_for_render_name(render_name, entry),
+                )
+
+    render_note = (
+        f" or any recorded render ({', '.join(render_names)})" if render_names else ""
+    )
+    raise ProvenanceError(
+        f"tool output room_hash {output.room_hash!r} does not match this room's "
+        f"{shown} content_hash {manifest_hash!r}{render_note} — the output was "
+        "produced against a different room; refusing to score it against this "
+        "room's answer key."
     )
 
 

@@ -401,3 +401,68 @@ def test_cli_refuses_a_proven_room_hash_mismatch_from_a_jsonl_manifest(tmp_path,
     assert code == 2
     assert "different room" in captured.err
     assert "Classification scorecard" not in captured.out
+
+
+def test_cli_classification_verifies_render_tree_and_normalises_extensions(tmp_path, capsys):
+    from synthvdr.__main__ import main
+
+    room = _cli_room(tmp_path)
+    (room / "_key" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "content_hash": "md-hash",
+                "renders": {
+                    "data-room-pdf-scanned": {
+                        "content_hash": "pdf-scanned-hash",
+                        "documents": 3,
+                        "extension": ".pdf",
+                        "scan_profile": "office",
+                    }
+                },
+            }
+        )
+    )
+    rows = _rows(
+        ("01_corporate/articles.pdf", "Articles of association", "corporate"),
+        ("01_corporate/spa.pdf", "Share purchase agreement", "corporate"),
+        ("06_property/lease.pdf", "Lease", "real-estate"),
+    )
+    for row in rows:
+        row["room_hash"] = "pdf-scanned-hash"
+    out = _write(tmp_path, "manifest.jsonl", rows)
+    code = main(["score-classification", str(out), "--room", str(room)])
+    printed = capsys.readouterr().out
+    assert code == 0, printed
+    assert "Provenance: verified" in printed
+    assert "data-room-pdf-scanned" in printed
+    assert "Primary pile right:** 100%" in printed
+
+
+def test_cli_classification_refuses_render_normalisation_collision(tmp_path, capsys):
+    from synthvdr.__main__ import main
+
+    room = _cli_room(tmp_path)
+    (room / "_key" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "content_hash": "md-hash",
+                "renders": {
+                    "data-room-pdf": {
+                        "content_hash": "pdf-hash",
+                        "documents": 3,
+                        "extension": ".pdf",
+                    }
+                },
+            }
+        )
+    )
+    rows = _rows(
+        ("01_corporate/articles.pdf", "Articles of association", "corporate"),
+        ("01_corporate/articles.md", "Articles of association", "corporate"),
+        ("06_property/lease.pdf", "Lease", "real-estate"),
+    )
+    out = _write(tmp_path, "out.json", _output_doc(rows, room_hash="pdf-hash"))
+    code = main(["score-classification", str(out), "--room", str(room)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "normalise to" in captured.err

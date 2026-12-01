@@ -396,3 +396,75 @@ def test_cli_shows_distractor_citations_bundled_with_a_real_finding(room, capsys
     assert "Distractor citations inside otherwise-matched reports:** 1" in captured.out
     assert "DX-1" in captured.out
     assert "False alarms (distractors reported):** 0" in captured.out
+
+
+def test_cli_verifies_render_tree_provenance_and_normalises_pdf_citations(room, capsys):
+    """A run over data-room-pdf/ carries the render tree's content_hash and
+    cites `.pdf` paths. `_key/manifest.json` records the render under
+    `renders`, so `score` verifies provenance against it and normalises `.pdf`
+    citations back to `.md` automatically."""
+    (room / "_key" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "room": "Project Testbed",
+                "content_hash": "md-hash",
+                "documents": 2,
+                "findings": 2,
+                "built": "2026-12-01",
+                "renders": {
+                    "data-room-pdf": {
+                        "content_hash": "pdf-hash",
+                        "documents": 2,
+                        "extension": ".pdf",
+                        "synthvdr": "0.22.0",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    pdf_src = SRC.replace(".md", ".pdf")
+    out_path = write_output(room, name="pdf-out.json", room_hash="pdf-hash", documents=[pdf_src])
+    code = main(["score", str(out_path), "--room", str(room)])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    assert "Provenance: verified" in captured.out
+    assert "data-room-pdf" in captured.out
+    assert "Recall:** 50%" in captured.out
+    assert "| ENV-1 | critical | hit |" in captured.out
+
+
+def test_cli_refuses_unknown_hash_even_when_manifest_lists_renders(room, capsys):
+    (room / "_key" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "room": "Project Testbed",
+                "content_hash": "md-hash",
+                "documents": 2,
+                "findings": 2,
+                "built": "2026-12-01",
+                "renders": {
+                    "data-room-pdf": {
+                        "content_hash": "pdf-hash",
+                        "documents": 2,
+                        "extension": ".pdf",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_path = write_output(room, name="other.json", room_hash="wrong-hash", documents=[SRC])
+    code = main(["score", str(out_path), "--room", str(room)])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "data-room-pdf" in captured.err
+
+
+def test_cli_missing_baseline_prints_no_partial_scorecard_to_stdout(room, capsys):
+    current = write_output(room, name="current.json", documents=[SRC])
+    code = main(["score", str(current), "--room", str(room), "--baseline", str(room / "ghost.json")])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""

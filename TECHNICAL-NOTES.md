@@ -230,27 +230,24 @@ state that cannot be checked, and so the state a mismatched run hides in.
 
 ### Render trees: recorded in the room's manifest, never in one of their own
 
-A render tree — `data-room-docx/`, `data-room-pdf/` — is a real tree of bytes with a stable
-fingerprint as of 0.13.0, so a run over one *should* be verifiable. It is not, yet: the run
-stamps the render tree's fingerprint and `check_provenance` compares it against the blind
-markdown tree's `content_hash`, so the scorecard reads `UNVERIFIED`.
-
-The obvious fix is to copy the twin: give the render tree its own `manifest.json` with its own
-`content_hash` and a `derived_from`. **That is the wrong shape, and `derived_from` does not
-apply to a render tree at all.** The fingerprints belong in the room's existing
-`_key/manifest.json`, under a `renders` key, with `check_provenance` accepting a `room_hash`
-that matches `content_hash` **or** any recorded render — and saying which it matched.
+A render tree — `data-room-docx/`, `data-room-pdf/`, `data-room-pdf-scanned/` — is a real tree
+of bytes with a stable fingerprint as of 0.13.0, and as of 0.22.0 its fingerprint is recorded in
+the room's own `_key/manifest.json` under a `renders` key by `python3 -m synthvdr manifest`.
+`check_provenance` accepts a `room_hash` that matches `content_hash` **or** any recorded render
+— naming which render it matched — and `score` / `score-classification` then normalise the
+`.pdf`/`.docx` extension back to `.md` automatically.
 
 ```json
 "renders": {
-  "data-room-docx": {"content_hash": "…", "synthvdr": "0.13.0"},
-  "data-room-pdf":  {"content_hash": "…", "synthvdr": "0.13.0",
-                     "chrome": "HeadlessChrome/153.0.0.0", "scanned": 37}
+  "data-room-docx": {"content_hash": "…", "documents": 800, "extension": ".docx", "synthvdr": "0.22.0"},
+  "data-room-pdf":  {"content_hash": "…", "documents": 800, "extension": ".pdf", "synthvdr": "0.22.0", "scanned": 37},
+  "data-room-pdf-scanned": {"content_hash": "…", "documents": 800, "extension": ".pdf", "synthvdr": "0.22.0", "scanned": 37, "scan_profile": "office"}
 }
 ```
 
-Once a render's fingerprint is recorded in the room's own manifest, "which room is this a render
-of" is answered by where the record lives, and `derived_from` has nothing left to say.
+A render tree never carries a `manifest.json` of its own, and `derived_from` does not apply to a
+render tree at all: once a render's fingerprint is recorded in the room's own manifest, "which
+room is this a render of" is answered by where the record lives.
 
 **A manifest cannot live inside a render tree, because it cannot be true of the tree containing
 it.** `compute_content_hash` hashes every file under the root, so a manifest written into the
@@ -287,16 +284,11 @@ today, and a room whose trees came from a pre-0.13.0 renderer stays correctly `U
 bytes carried per-file wall-clock and are not reproducible, so there is nothing honest to record.
 No migration should paper over that.
 
-Two consequences worth taking with it. Because the scorer can then tell from `room_hash` that an
-output came from a named render, it can normalise the `.pdf`/`.docx` extension back to `.md`
-itself — the render's slots are the room's slots, which gate 16 guarantees — which retires the
-hand-written scoring copy a render run currently needs, and with it the practice of editing a
-manifest before scoring it. And `read_content_hash` stays untouched: it answers the twin's
+Two consequences come with it. Because the scorer can tell from `room_hash` that an output came
+from a named render, it normalises the `.pdf`/`.docx` extension back to `.md` itself — the
+render's slots are the room's slots, which gate 16 guarantees — retiring the hand-written scoring
+copy a render run used to need. And `read_content_hash` stays untouched: it answers the twin's
 `derived_from` question, which is a different one.
-
-Left open: whether `/vdr-package` should refuse to record a render fingerprint on a pre-0.13.0
-renderer, or record it with a warning. It decides only how loud a stale install is, not any of
-the above.
 
 ### `_key/adjudications.yaml`
 
@@ -419,7 +411,8 @@ and using the room's actual `BLIND_TREE` name in place of `data-room`:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/synthvdr/render/pdf.mjs" \
-  --src data-room --out data-room-pdf-scanned --scan-profile office
+  --src data-room --out data-room-pdf-scanned --scan-profile office \
+  --reuse-digital data-room-pdf
 ```
 
 `SCAN_PROFILE` is optional and deliberately not in `REQUIRED_KEYS`, exactly like `ROOM_ROLE`:
@@ -428,18 +421,21 @@ bytes, and gate 16 checks the `-docx`/`-pdf` trees alone. `load_room_conf` accep
 names `pdf.mjs` itself implements (`synthvdr.roomconf.SCAN_PROFILES`, held in step with the
 renderer's own table by `test_pdf_mjs_scan_profiles_match_python_exactly`) and rejects
 anything else **by name at load**, rather than leaving the renderer to refuse it after the
-pristine tree has already been built. That rejection is the load-bearing half: a typo falling
+pristine tree has already been built. `pdf.mjs` also refuses unknown CLI flags instead of
+silently falling back to `none`. That rejection is the load-bearing half: a typo falling
 through to "no degradation" would leave a pristine tree sitting in a directory named as though
 it were degraded, and every number measured against it would be wrong rather than missing.
 
-**The opt-in exists because of disk, and the figure is measured rather than estimated.**
-Applying any CSS filter makes Chrome composite and resample the page from 794px to 2488px wide
-and embed it as lossless Flate RGB plus a full alpha mask, so the degraded tree runs about
-**16x** the pristine one: a 4-page scanned document is 564KB under `none` and 9.05MB under
-`office`, which on an 800-document room with 37 scans projects to roughly 460MB of degraded
-scans against ~29MB pristine — in a tree that gets frozen and distributed. Always rendering
-both would impose that on every room, including the ones that will never run an OCR
-comparison, so the room says whether it wants it.
+**Size and speed (updated in 0.22.0).** Previously, applying CSS filters directly inside
+`page.pdf()` forced Chrome to composite at 2488px and embed lossless Flate RGB plus an alpha
+mask (9.05MB for a 4-page degraded document, ~16x the pristine 564KB — known issue #1, now
+retired). `pdf.mjs` now flattens each degraded page to a 2× JPEG before PDF embedding, so Chrome
+embeds `/DCTDecode` streams with no alpha mask (~438KB for a 4-page agreement, ~109–145KB/page,
+roughly matching pristine scans at ~30MB on 203 pages). `pdf.mjs` also uses a bounded reusable
+page pool (`--jobs`, default up to 4), waits for inline DOM/image paint instead of `networkidle0`,
+accepts `--scanned-csv` for non-default `KEY_ROOT` layouts, and supports `--reuse-digital` so the
+`office` pass copies already-rendered born-digital PDFs rather than re-rendering them. The second
+tree remains opt-in so rooms that never run an OCR comparison do not carry a duplicate PDF tree.
 
 That output directory name — `<blind-tree>-pdf-scanned/` (e.g. `data-room-pdf-scanned/`) —
 is not a free choice: it is the one name `gate_16_render_parity` (`synthvdr/qa/renders.py`)
@@ -528,10 +524,9 @@ trust.
 Until this held, there was **no honest way to provenance-verify a run over a render tree**.
 Writing a `manifest.json` for a render tree after the fact hashes the very tree the run just
 read, so the check compares the tree against itself, can never fail, and prints "verified"
-while verifying nothing. Now a render tree can carry a real manifest written at render time —
-the way `synthvdr corrupt` already writes one per corrupted twin — and a run over it can
-genuinely verify. Writing that manifest is a `/vdr-package` change, not yet made; the
-renderers only make it possible.
+while verifying nothing. Now `python3 -m synthvdr manifest` records each present render tree's
+fingerprint under `"renders"` in `_key/manifest.json` at package time (Step 4, immediately after
+Step 3's renders), and `score` / `score-classification` verify runs against it directly (§3).
 
 **`gate_16_render_parity` checks filename parity only, in both directions — it never opens a
 rendered file to compare content.** Whenever a render tree is present it confirms every

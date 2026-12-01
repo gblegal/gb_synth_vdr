@@ -69,6 +69,7 @@ from .score import (
     diff_scorecards,
     load_adjudications_for_room,
     load_tool_output,
+    normalize_render_output,
     render_scorecard,
     score,
 )
@@ -117,6 +118,23 @@ def _run_score(args: argparse.Namespace) -> int:
     except ProvenanceError as exc:
         return _refuse("score", exc)
 
+    output = normalize_render_output(output, provenance.render_extension)
+
+    baseline_output = None
+    if args.baseline is not None:
+        baseline_output, error = _load_output(args.baseline)
+        if error is not None:
+            return _refuse("score", f"baseline {error}")
+        try:
+            baseline_provenance = check_provenance(
+                args.room, baseline_output, manifest_path=key_root / MANIFEST_NAME
+            )
+        except ProvenanceError as exc:
+            return _refuse("score", f"baseline {exc}")
+        baseline_output = normalize_render_output(
+            baseline_output, baseline_provenance.render_extension
+        )
+
     try:
         adjudications, adjudication_summary = load_adjudications_for_room(
             args.room, output, findings, key_root=key_root
@@ -131,10 +149,7 @@ def _run_score(args: argparse.Namespace) -> int:
         )
     )
 
-    if args.baseline is not None:
-        baseline_output, error = _load_output(args.baseline)
-        if error is not None:
-            return _refuse("score", f"baseline {error}")
+    if baseline_output is not None:
         baseline_card = score(baseline_output, findings, distractors)
         print()
         print(diff_scorecards(baseline_card, card))
@@ -157,6 +172,7 @@ def _run_score_classification(args) -> int:
         ClassificationScoreError,
         load_classification_key,
         load_classification_output,
+        normalize_render_classification_output,
         render_classification_scorecard,
         score_classification,
     )
@@ -186,6 +202,7 @@ def _run_score_classification(args) -> int:
         return _refuse("score-classification", exc)
 
     try:
+        output = normalize_render_classification_output(output, provenance.render_extension)
         key = load_classification_key(args.room, conf, key_path=args.key)
         card = score_classification(output, key)
     except (ClassificationScoreError, ClassificationOutputError) as exc:
@@ -303,14 +320,21 @@ def _run_manifest(args) -> int:
     """
     from datetime import date
 
-    from .manifest import build_room_manifest, compute_content_hash, write_manifest
+    from . import __version__
+    from .manifest import (
+        build_room_manifest,
+        collect_render_manifests,
+        compute_content_hash,
+        write_manifest,
+    )
 
     try:
         conf = load_room_conf(args.room / "room.conf")
     except RoomConfError as exc:
         return _refuse("manifest", exc)
 
-    blind_root = args.room / conf.get_relative_path("BLIND_TREE")
+    blind_rel = conf.get_relative_path("BLIND_TREE")
+    blind_root = args.room / blind_rel
     if not blind_root.is_dir():
         print(
             f"synthvdr manifest: no blind tree at {blind_root} — there is "
@@ -329,22 +353,37 @@ def _run_manifest(args) -> int:
             return _refuse("manifest", exc)
 
     content_hash, documents = compute_content_hash(blind_root)
+    renders = collect_render_manifests(
+        args.room,
+        blind_rel.rstrip("/"),
+        key_root=key_root,
+        synthvdr_version=__version__,
+        scan_profile=conf.values.get("SCAN_PROFILE"),
+    )
     manifest = build_room_manifest(
         room_codename=conf.get("ROOM_CODENAME"),
         content_hash=content_hash,
         documents=documents,
         findings=findings_count,
         built=args.built or date.today().isoformat(),
+        renders=renders or None,
     )
     out = key_root / MANIFEST_NAME
     write_manifest(out, manifest)
-    print(
+    lines = [
         f"{manifest['room']} — manifest written to {out}: {documents} documents, "
-        f"{findings_count} findings.\n"
-        f"content_hash: {content_hash}\n"
+        f"{findings_count} findings.",
+        f"content_hash: {content_hash}",
+    ]
+    for render_name, entry in renders.items():
+        lines.append(
+            f"render {render_name}: {entry['content_hash']} ({entry['documents']} documents)"
+        )
+    lines.append(
         "Hand that hash to whoever produces the tool output scored against this "
         "room; it belongs in the output's own room_hash field."
     )
+    print("\n".join(lines))
     return 0
 
 
@@ -359,9 +398,10 @@ def _run_pages(args) -> int:
         conf = load_room_conf(args.room / "room.conf")
     except RoomConfError as exc:
         return _refuse("pages", exc)
-    blind = args.room / conf.get("BLIND_TREE")
+    blind_rel = conf.get_relative_path("BLIND_TREE")
+    blind = args.room / blind_rel
     if args.estimate:
-        scanned = args.room / conf.get("KEY_ROOT") / "scanned.csv"
+        scanned = args.room / conf.get_relative_path("KEY_ROOT") / "scanned.csv"
         if not scanned.is_file():
             print(f"synthvdr pages: no {scanned} — write it first (/vdr-package step 3)", file=sys.stderr)
             return 2
@@ -371,7 +411,7 @@ def _run_pages(args) -> int:
         print("DOC_LENGTH is short — there are no length bands to report")
         return 0
     lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
-    for line in page_report(blind, args.room / f"{conf.get('BLIND_TREE')}-pdf", lengths):
+    for line in page_report(blind, args.room / f"{blind_rel.rstrip('/')}-pdf", lengths):
         print(line)
     return 0
 

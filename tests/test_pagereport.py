@@ -64,7 +64,7 @@ def test_scan_estimate_uses_words_per_page_and_the_measured_per_page_sizes(tmp_p
     csv_path.write_text("slot\n" + CUSTOMER.as_posix() + "\n")
     estimate = scan_estimate(r / "data-room", csv_path)
     assert "1 scanned document(s), ~22 page(s)" in estimate
-    assert "~50MB" in estimate
+    assert "~3.0MB" in estimate and "~3.1MB" in estimate
 
 
 def test_cli_says_there_is_nothing_to_report_in_a_short_room(tmp_path, capsys):

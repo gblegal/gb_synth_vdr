@@ -1315,7 +1315,19 @@ def test_grain_seed_is_derived_not_random():
 # what synthvdr ships, and adding it would put an onnxruntime build into
 # every install to serve a test that most machines skip.
 
-CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+def _find_chrome() -> str:
+    explicit = os.environ.get("PUPPETEER_EXECUTABLE_PATH", "")
+    if explicit and Path(explicit).exists():
+        return explicit
+    mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if Path(mac).exists():
+        return mac
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
 
 _TOKEN = re.compile(r"[a-z0-9]{3,}")
 
@@ -1340,10 +1352,10 @@ def _tokenise(text: str) -> set:
 def _pdf_page_images(pdf: Path):
     """Every full-colour image in `pdf`, in page order, as HxWx3 arrays.
 
-    Chrome writes these as raw FlateDecode samples. Anything whose byte count
-    is not exactly one RGB triple per pixel is skipped — which is how the
-    degraded pages' DeviceGray /SMask companions are left out without this
-    having to parse the object graph to find out they are masks.
+    Pristine scans embed raw FlateDecode RGB samples; degraded (`office`) scans
+    embed flattened JPEG streams (`/Filter /DCTDecode`). Anything whose
+    FlateDecode byte count is not exactly W*H*3 (e.g. a DeviceGray /SMask) is
+    skipped.
     """
     import numpy as np
 
@@ -1351,9 +1363,17 @@ def _pdf_page_images(pdf: Path):
     images = []
     for match in _PDF_IMAGE.finditer(blob):
         head = blob[match.start() : match.end()]
+        stream = blob[match.end() : match.end() + int(match.group(1))]
+        if b"/DCTDecode" in head:
+            import cv2
+
+            arr = cv2.imdecode(np.frombuffer(stream, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if arr is not None:
+                images.append(arr[:, :, ::-1])
+            continue
         width = int(re.search(rb"/Width\s+(\d+)", head).group(1))
         height = int(re.search(rb"/Height\s+(\d+)", head).group(1))
-        raw = zlib.decompress(blob[match.end() : match.end() + int(match.group(1))])
+        raw = zlib.decompress(stream)
         if len(raw) != width * height * 3:
             continue
         images.append(np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3))
@@ -1372,20 +1392,24 @@ def _ocr_tokens(engine, images) -> set:
     return tokens
 
 
-def _render_pdf_tree(node: str, src: Path, out: Path, profile) -> None:
+def _render_pdf_tree(node: str, src: Path, out: Path, profile, extra_args=()) -> None:
     """Drive the real pdf.mjs, with the system Chrome puppeteer must not go
     looking for on its own.
 
     `profile=None` omits `--scan-profile` entirely, to exercise the actual
     default argv every existing caller passes, rather than restating what the
     default is supposed to be."""
+    chrome = _find_chrome()
+    if not chrome:
+        pytest.skip("no local Chrome/Chromium; cannot render PDFs")
     env = {
         **os.environ,
-        "PUPPETEER_EXECUTABLE_PATH": str(CHROME),
+        "PUPPETEER_EXECUTABLE_PATH": chrome,
     }
     argv = [node, str(PDF_MJS), "--src", str(src), "--out", str(out)]
     if profile is not None:
         argv += ["--scan-profile", profile]
+    argv += list(extra_args)
     proc = subprocess.run(argv, capture_output=True, text=True, env=env)
     if proc.returncode != 0 and "puppeteer is not installed" in proc.stderr:
         pytest.skip("puppeteer is not installed; cannot render PDFs")
@@ -1431,19 +1455,25 @@ def mini_scan(tmp_path_factory, build_xs_room):
     name: the two tests below read the same renders and never write to them,
     and each render launches a browser for several seconds."""
     node = shutil.which("node")
-    if node is None or not CHROME.exists():
+    if node is None or not _find_chrome():
         pytest.skip("needs node and system Chrome to render PDFs")
     root = tmp_path_factory.mktemp("scan-profiles")
     blind, src, scanned_rel, digital_rel = _build_mini_scan_tree(root, build_xs_room)
     renders = {}
 
-    def render(name, profile):
+    def render(name, profile, extra_args=()):
         if name not in renders:
-            _render_pdf_tree(node, src, root / name, profile)
+            _render_pdf_tree(node, src, root / name, profile, extra_args=extra_args)
             renders[name] = root / name
         return renders[name]
 
-    return SimpleNamespace(blind=blind, scanned_rel=scanned_rel, digital_rel=digital_rel, render=render)
+    return SimpleNamespace(
+        blind=blind,
+        src=src,
+        scanned_rel=scanned_rel,
+        digital_rel=digital_rel,
+        render=render,
+    )
 
 
 def test_scan_profile_none_is_byte_identical_to_default(mini_scan):
@@ -1735,12 +1765,13 @@ def test_no_page_cut_falls_through_a_line_in_a_real_render():
     measured lines.
 
     This is the assertion that would have caught the original defect, and it
-    runs on any machine with node and Chrome. The shipped OCR test could not
-    have caught it: its slot scores 1.0000 pristine, because token survival is
-    a SET intersection and a word sliced at the seam usually appears again
-    elsewhere in the document."""
+    runs on any machine with node, puppeteer and Chrome. The shipped OCR test
+    could not have caught it: its slot scores 1.0000 pristine, because token
+    survival is a SET intersection and a word sliced at the seam usually
+    appears again elsewhere in the document."""
     node = shutil.which("node")
-    if node is None or not CHROME.exists():
+    chrome = _find_chrome()
+    if node is None or not chrome:
         pytest.skip("needs node and system Chrome to render PDFs")
 
     mjs = PDF_MJS.read_text(encoding="utf-8")
@@ -1752,7 +1783,7 @@ def test_no_page_cut_falls_through_a_line_in_a_real_render():
     script = (
         "import puppeteer from 'puppeteer';\n"
         f"{line_fn.group(0)}\n{cut_fn.group(0)}\n"
-        f"const browser = await puppeteer.launch({{executablePath: {json.dumps(str(CHROME))}}});\n"
+        f"const browser = await puppeteer.launch({{executablePath: {json.dumps(chrome)}}});\n"
         "const page = await browser.newPage();\n"
         "await page.setViewport({width: 794, height: 1123});\n"
         f"await page.setContent({json.dumps(body)});\n"
@@ -1764,6 +1795,8 @@ def test_no_page_cut_falls_through_a_line_in_a_real_render():
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script], capture_output=True, text=True
     )
+    if proc.returncode != 0 and "ERR_MODULE_NOT_FOUND" in proc.stderr and "puppeteer" in proc.stderr:
+        pytest.skip("puppeteer is not installed; cannot render PDFs")
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout.strip())
 
@@ -1808,3 +1841,75 @@ def test_a_short_final_page_is_not_stretched_to_fill_the_page_box():
     assert "height:${clipHeight}px" in img_style.group(1), (
         "the image must be placed at the clip's own height, top-aligned"
     )
+
+
+def test_parse_args_refuses_unknown_flags_and_invalid_jobs():
+    """A misspelled flag such as `--scan_profile office` must fail loudly,
+    never silently fall through to `--scan-profile none` and emit a pristine
+    tree under a degraded directory name."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed; cannot check pdf.mjs")
+
+    for bad in (
+        ["--src", "a", "--out", "b", "--scan_profile", "office"],
+        ["--src", "a", "--out", "b", "--profile", "office"],
+        ["--src", "a", "--out", "b", "--jobs", "0"],
+        ["--src", "a", "--out", "b", "--jobs", "abc"],
+        ["--src", "a", "--out"],
+    ):
+        result = _run_node_parse_args(node, bad)
+        assert "error" in result, f"expected refusal for {bad!r}, got {result!r}"
+
+    good = _run_node_parse_args(
+        node,
+        [
+            "--src", "data-room",
+            "--out", "data-room-pdf-scanned",
+            "--scan-profile", "office",
+            "--jobs", "3",
+            "--scanned-csv", "answers/scanned.csv",
+            "--reuse-digital", "data-room-pdf",
+        ],
+    )
+    assert good["jobs"] == 3
+    assert good["scannedCsv"] == "answers/scanned.csv"
+    assert good["reuseDigital"] == "data-room-pdf"
+
+
+def test_office_scan_embeds_compact_jpeg_without_flate_bloat(mini_scan):
+    """Retired known issue #1: flattening each degraded page to a 2x JPEG
+    eliminates Chrome's 16x lossless Flate + alpha-mask blow-up. The degraded
+    PDF must embed /DCTDecode streams, carry no /SMask, and stay well under
+    2x the pristine PDF's byte size."""
+    pristine = mini_scan.render("pdf-none", "none")
+    office = mini_scan.render("pdf-office", "office")
+    target = mini_scan.scanned_rel.replace(".md", ".pdf")
+    pristine_bytes = (pristine / target).read_bytes()
+    office_bytes = (office / target).read_bytes()
+
+    assert b"/DCTDecode" in office_bytes, "office scan should embed JPEG streams"
+    assert b"/SMask" not in office_bytes, "office scan must not carry an 8-bit alpha mask"
+    assert len(office_bytes) < len(pristine_bytes) * 2, (
+        f"office scan regressed in size: {len(office_bytes)} bytes vs "
+        f"pristine {len(pristine_bytes)} bytes"
+    )
+
+
+def test_reuse_digital_and_jobs_produce_byte_identical_trees(mini_scan):
+    """Copying born-digital PDFs via `--reuse-digital` and varying `--jobs`
+    must produce byte-identical trees to a fresh single-worker render."""
+    pristine = mini_scan.render("pdf-none", "none")
+    office_fresh = mini_scan.render("pdf-office", "office")
+    office_reuse = mini_scan.render(
+        "pdf-office-reuse", "office", extra_args=("--reuse-digital", str(pristine))
+    )
+    office_serial = mini_scan.render(
+        "pdf-office-j1", "office", extra_args=("--jobs", "1")
+    )
+
+    for rel in (mini_scan.scanned_rel, mini_scan.digital_rel):
+        target = rel.replace(".md", ".pdf")
+        expected = (office_fresh / target).read_bytes()
+        assert (office_reuse / target).read_bytes() == expected, f"reuse diverged on {rel}"
+        assert (office_serial / target).read_bytes() == expected, f"jobs=1 diverged on {rel}"

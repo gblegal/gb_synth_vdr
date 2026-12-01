@@ -87,8 +87,8 @@ python3 -m synthvdr pages --room . --estimate
 ```
 
 It prints the listed documents' estimated pages and both scan trees' size, at the measured
-~141KB per pristine scanned page and ~2.26MB per `office` page (known issue #1). If the office
-figure is more than the room can carry, say so to the user before rendering.
+~141KB per pristine scanned page and ~145KB per `office` page. If the combined render footprint
+is more than the room can carry, say so to the user before rendering.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/synthvdr/render/pdf.mjs" \
@@ -144,18 +144,19 @@ and `/vdr-package` then renders the room a **second** time, keeping both trees:
 | `data-room-pdf/` | `none` | pristine scans, as above |
 | `data-room-pdf-scanned/` | `office` | the same documents, the scanned slots degraded |
 
-**Budget for it first: the degraded tree is roughly 16x the size of the pristine one.**
-Applying any CSS filter makes Chrome composite and resample each page from 794px to 2488px
-wide and embed it as lossless Flate RGB plus a full alpha mask, so a 4-page scanned document
-measures 564KB under `none` and 9.05MB under `office`. An 800-document room with 37 scans
-projects to roughly 460MB of degraded scans against ~29MB pristine — in a tree that is about
-to be frozen and distributed. That is the whole reason this is opt-in rather than automatic:
-a room that says nothing renders once, exactly as before, and gains no tree, no bytes and no
-gate.
+**Budget for the second tree first:** keeping both trees doubles the PDF footprint on disk.
+Each degraded page is flattened to a 2× JPEG before PDF embedding, so a 4-page scanned document
+measures roughly **438KB** under `office` against **476KB–564KB** under `none` (~109–145KB/page)
+— projecting to roughly **30MB** of degraded scans alongside **29MB** pristine on an 800-document
+room (37 scans, ~203 pages), plus a second copy of the born-digital PDFs. `--reuse-digital` copies
+the already-rendered born-digital PDFs straight from `data-room-pdf/` so only the scanned slots
+render a second time. That extra tree is still opt-in rather than automatic: a room that says
+nothing renders once, gains no second tree, and adds no extra bytes to distribute.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/synthvdr/render/pdf.mjs" \
-  --src data-room --out data-room-pdf-scanned --scan-profile office
+  --src data-room --out data-room-pdf-scanned --scan-profile office \
+  --reuse-digital data-room-pdf
 ```
 
 **Do not render only the degraded tree, and do not overwrite the pristine one with it.**
@@ -241,12 +242,17 @@ schema (`schemas/tool-output.schema.json`) expect:
 ```
 
 Pass `--built YYYY-MM-DD` if the manifest needs to be reproducible; it defaults to today.
+When any sibling render tree (`data-room-docx/`, `data-room-pdf/`, `data-room-pdf-scanned/`) is
+present on disk, `manifest` hashes each one and records it under a `"renders"` key inside
+`_key/manifest.json`, printing each render's `content_hash` alongside the blind tree's.
 
-**Hand `content_hash` to whoever is going to produce the tool output that gets scored
-against this room.** It belongs in that output's own `room_hash` field
-(`schemas/tool-output.schema.json`). Without it, `/vdr-score` still scores the run, but marks
-the whole scorecard `UNVERIFIED` rather than silently assuming the output came from this
-room.
+**Hand the matching `content_hash` to whoever is going to produce the tool output that gets
+scored against this room** — the blind tree's hash for a markdown run, or the render's hash for
+a run over DOCX/PDF. It belongs in that output's own `room_hash` field
+(`schemas/tool-output.schema.json`). When `room_hash` matches a recorded render, `/vdr-score` and
+`score-classification` verify provenance against it and normalise `.pdf`/`.docx` paths back to
+`.md` automatically. Without `room_hash`, `/vdr-score` still scores the run, but marks the whole
+scorecard `UNVERIFIED` rather than silently assuming the output came from this room.
 
 **A corrupted twin needs no step of its own.** `python3 -m synthvdr corrupt` writes the
 twin's `manifest.json` as it builds the twin — its own hash over its own tree, since its

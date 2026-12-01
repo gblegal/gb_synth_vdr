@@ -2384,22 +2384,24 @@ def test_package_skill_writes_scanned_csv_before_every_render():
 
 
 def test_package_skill_states_the_degraded_trees_size_cost_where_it_is_read():
-    """Applying any CSS filter makes Chrome composite and resample the page
-    from 794px to 2488px wide and embed it as lossless Flate RGB plus a full
-    alpha mask: a 4-page scanned document measures 564KB under `none` and
-    9.05MB under `office`. That cost lands in a tree that gets frozen and
-    distributed, so whoever runs the skill must meet it BEFORE they run it —
-    not in TECHNICAL-NOTES, which they may never open.
+    """Keeping a second PDF tree still doubles the render footprint on disk,
+    even after flattening degraded pages to 2x JPEG retired the 16x bloat
+    (known issue #1), so whoever runs the skill must meet the measured cost
+    BEFORE the command that incurs it, and the office invocation must reuse
+    the already-rendered born-digital PDFs rather than re-rendering them.
     """
     text = PACKAGE_SKILL.read_text(encoding="utf-8")
     step_3 = text[text.index("## 3."):text.index("## 4.")]
     assert "SCAN_PROFILE" in step_3, "step 3 must name the opt-in key"
-    assert "16" in step_3 and "MB" in step_3, (
-        "step 3 must state the size multiple and a measured figure, not just "
-        "call the tree 'large'"
+    assert "MB" in step_3 and "KB" in step_3, (
+        "step 3 must state measured size figures, not just call the tree 'large'"
     )
     # The cost must be stated before the command that incurs it.
     assert step_3.index("MB") < step_3.index("--scan-profile office")
+    office_argv = next(
+        a for a in pdf_mjs_invocations(PACKAGE_SKILL) if _flag(a, "--scan-profile") == "office"
+    )
+    assert _flag(office_argv, "--reuse-digital") == "data-room-pdf"
 
 
 def test_package_skill_and_technical_notes_agree_on_the_opt_in():
