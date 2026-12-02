@@ -12,7 +12,7 @@ import hashlib
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List
+from typing import List, Sequence
 
 import yaml
 
@@ -20,7 +20,7 @@ from .ownership import NotOwnedError, UnsafeOutDirError, assert_safe_out_dir
 from .ownership import assert_target_is_ours as _assert_target_is_ours
 from .ownership import write_marker
 from .roomconf import RoomConf, room_files
-from .schema import FindingSet
+from .schema import Distractor, FindingSet
 
 
 class SubsetError(Exception):
@@ -63,15 +63,48 @@ def _hash_key(rel: str) -> str:
     return hashlib.sha256(rel.encode("utf-8")).hexdigest()
 
 
-def select_subset(room: Path, conf: RoomConf, findings: FindingSet, total: int) -> List[str]:
+def select_subset(
+    room: Path,
+    conf: RoomConf,
+    findings: FindingSet,
+    total: int,
+    distractors: Sequence[Distractor] = (),
+) -> List[str]:
     blind_root = room / conf.get("BLIND_TREE")
     everything = sorted(p.relative_to(blind_root).as_posix() for p in room_files(blind_root))
-    evidence = sorted(findings.all_evidence_paths() & set(everything))
+    everything_set = set(everything)
+    evidence = sorted(findings.all_evidence_paths() & everything_set)
+    selected: List[str] = list(evidence)
     chosen = set(evidence)
-    filler_pool = [rel for rel in everything if rel not in chosen]
+
+    # Distractors travel as atomic (location, resolution) pairs: selecting an
+    # alarming location without its resolution turns a distractor into an
+    # unresolvable false positive. Prioritise complete pairs in deterministic
+    # hash order while they fit within `total`, and never let an unselected
+    # distractor's location sneak in alone via `filler_pool`.
+    complete_distractors = [
+        d
+        for d in distractors
+        if d.location in everything_set and d.resolution in everything_set
+    ]
+    complete_distractors.sort(key=lambda d: (_hash_key(d.location), d.id))
+    for d in complete_distractors:
+        needed = [p for p in (d.location, d.resolution) if p not in chosen]
+        if len(selected) + len(needed) <= total:
+            selected.extend(needed)
+            chosen.update(needed)
+
+    unselected_locations = {
+        d.location for d in distractors if d.location not in chosen
+    }
+    filler_pool = [
+        rel
+        for rel in everything
+        if rel not in chosen and rel not in unselected_locations
+    ]
     filler_pool.sort(key=_hash_key)
-    shortfall = max(0, total - len(evidence))
-    return evidence + filler_pool[:shortfall]
+    shortfall = max(0, total - len(selected))
+    return selected + filler_pool[:shortfall]
 
 
 def _assert_safe_out_dir(out_dir: Path, room: Path, conf: RoomConf) -> None:
@@ -89,7 +122,12 @@ def _assert_safe_out_dir(out_dir: Path, room: Path, conf: RoomConf) -> None:
 
 
 def build_subset(
-    room: Path, conf: RoomConf, findings: FindingSet, total: int, out_dir: Path
+    room: Path,
+    conf: RoomConf,
+    findings: FindingSet,
+    total: int,
+    out_dir: Path,
+    distractors: Sequence[Distractor] = (),
 ) -> SubsetReport:
     _assert_safe_out_dir(out_dir, room, conf)
     # out_dir may legitimately live OUTSIDE the room entirely (a caller
@@ -105,8 +143,9 @@ def build_subset(
 
     blind_root = room / conf.get("BLIND_TREE")
     key_root = room / conf.get("KEY_ROOT")
-    selected = select_subset(room, conf, findings, total)
+    selected = select_subset(room, conf, findings, total, distractors=distractors)
     evidence = findings.all_evidence_paths()
+    distractor_paths = {p for d in distractors for p in (d.location, d.resolution)}
 
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -124,29 +163,45 @@ def build_subset(
         writer = csv.writer(handle)
         writer.writerow(["rel_path", "role"])
         for rel in selected:
-            writer.writerow([rel, "evidence" if rel in evidence else "filler"])
+            if rel in evidence:
+                role = "evidence"
+            elif rel in distractor_paths:
+                role = "distractor"
+            else:
+                role = "filler"
+            writer.writerow([rel, role])
 
     in_subset = set(selected)
     covered = [f for f in findings.findings if set(f.evidence_paths()) <= in_subset]
+    subset_key = {
+        "schema_version": 1,
+        "room": findings.room,
+        "subset_documents": len(selected),
+        "findings": [
+            {"id": f.id, "severity": f.severity, "evidence": f.evidence_paths()}
+            for f in covered
+        ],
+    }
+    covered_distractors = [
+        d for d in distractors if d.location in in_subset and d.resolution in in_subset
+    ]
+    if covered_distractors:
+        subset_key["distractors"] = [
+            {"id": d.id, "location": d.location, "resolution": d.resolution}
+            for d in covered_distractors
+        ]
     (key_root / "subset-key.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": 1,
-                "room": findings.room,
-                "subset_documents": len(selected),
-                "findings": [
-                    {"id": f.id, "severity": f.severity, "evidence": f.evidence_paths()}
-                    for f in covered
-                ],
-            },
-            sort_keys=False,
-        ),
+        yaml.safe_dump(subset_key, sort_keys=False),
         encoding="utf-8",
     )
-    return check_subset(findings, out_dir)
+    return check_subset(findings, out_dir, distractors=distractors)
 
 
-def check_subset(findings: FindingSet, out_dir: Path) -> SubsetReport:
+def check_subset(
+    findings: FindingSet,
+    out_dir: Path,
+    distractors: Sequence[Distractor] = (),
+) -> SubsetReport:
     report = SubsetReport(findings_total=len(findings.findings))
     if not out_dir.is_dir():
         report.errors.append(f"{out_dir} does not exist")
@@ -177,4 +232,11 @@ def check_subset(findings: FindingSet, out_dir: Path) -> SubsetReport:
             report.errors.append(f"{finding.id}: evidence missing from subset: {', '.join(missing)}")
         else:
             report.findings_covered += 1
+
+    for distractor in distractors:
+        if distractor.location in present and distractor.resolution not in present:
+            report.errors.append(
+                f"{distractor.id}: distractor location {distractor.location!r} is in subset "
+                f"without its resolution {distractor.resolution!r}"
+            )
     return report

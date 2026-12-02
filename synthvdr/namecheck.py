@@ -185,7 +185,10 @@ def section_rows(fact_sheet_text: str, heading_prefix: str) -> Iterator[List[str
         if stripped.lower().startswith(heading_prefix):
             in_section = True
             continue
-        if in_section and stripped.startswith("##"):
+        if in_section and (
+            stripped.startswith("# ")
+            or (stripped.startswith("##") and not stripped.startswith("###"))
+        ):
             in_section = False
             continue
         if in_section and stripped.startswith("|"):

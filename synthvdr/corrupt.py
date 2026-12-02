@@ -277,12 +277,24 @@ def corrupt_room(
     out_root = target / blind_root.name
     out_root.mkdir()
 
-    section_dirs = sorted(
-        {rel.split("/", 1)[0] for rel in docs if "/" in rel}
-    )
+    section_folders: Dict[str, set] = {}
+    for rel in docs:
+        folder, sep, _ = rel.rpartition("/")
+        if sep:
+            top = folder.split("/", 1)[0]
+            section_folders.setdefault(top, set()).add(folder)
+    section_dirs = sorted(section_folders)
+    folders_by_section = {sec: sorted(dirs) for sec, dirs in section_folders.items()}
 
     renamed = misfiled = noised = truncated = 0
-    taken: set = set()
+    # Track taken paths case-insensitively so renaming (including UPPERCASE
+    # variants) can never collide and overwrite another document on APFS/NTFS.
+    # Pre-seed with non-document ride-along files too.
+    taken: set = {
+        path.relative_to(blind_root).as_posix().casefold()
+        for path in files
+        if path.suffix not in DOC_SUFFIXES
+    }
     log_rows = []
     new_key_rows = []
 
@@ -304,17 +316,21 @@ def corrupt_room(
             applied.append("renamed")
         if len(section_dirs) > 1 and _hits(seed, rel, "misfile", profile["misfile_rate"]):
             others = [d for d in section_dirs if d != parent.split("/", 1)[0]]
-            parent = others[_h(seed, rel, "misfile-dir") % len(others)]
+            other_sec = others[_h(seed, rel, "misfile-dir") % len(others)]
+            candidates = folders_by_section[other_sec]
+            # Place into a genuine subfolder of the target section so misfiling
+            # does not leave a depth-1 tell beside depth-2 normal documents.
+            parent = candidates[_h(seed, rel, "misfile-subdir") % len(candidates)]
             applied.append("misfiled")
 
         new_rel = f"{parent}/{stem}{suffix}" if parent else f"{stem}{suffix}"
         n = 2
-        while new_rel in taken:
+        while new_rel.casefold() in taken:
             new_rel = (
                 f"{parent}/{stem} ({n}){suffix}" if parent else f"{stem} ({n}){suffix}"
             )
             n += 1
-        taken.add(new_rel)
+        taken.add(new_rel.casefold())
 
         text = path.read_text(encoding="utf-8")
         if suffix == ".md":

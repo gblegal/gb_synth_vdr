@@ -196,17 +196,24 @@ def tree_named(raw: str, section_dirs: Sequence[str], trees: Set[str]) -> Option
     return None
 
 
+_FLAGGED_TOKEN = re.compile(r"(?<![a-z0-9])flagged(?![a-z0-9])")
+
+
 def key_side(raw: str, section_dirs: Sequence[str], markers: Set[str]) -> bool:
     """Whether a cited path came from the answer-key side of a room: a folder
     before its section folder is the key root, the flagged tree, or any folder
     named for a flagged copy (`data-room-subset-flagged`). Normalising would
-    otherwise throw that evidence away."""
+    otherwise throw that evidence away.
+
+    Matches `flagged` only as a whole alphanumeric token so a blind copy named
+    `unflagged` or `data-room-unflagged` is not falsely rejected.
+    """
     sections = set(section_dirs)
     for part in raw.strip().replace("\\", "/").split("/"):
         if part in sections:
             return False
         folded = part.casefold()
-        if folded in markers or "flagged" in folded:
+        if folded in markers or _FLAGGED_TOKEN.search(folded):
             return True
     return False
 

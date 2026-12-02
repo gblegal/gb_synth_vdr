@@ -333,7 +333,8 @@ def check_wave(
     """Run all post-wave author checks: depth floors (plus long-mode part
     counts for thin agreements), long-mode house-form derivations, and eval-room
     label vocabulary compliance."""
-    from .qa.depth import depth_problems, part_counts
+    from .qa.depth import depth_problems
+    from .text import part_counts
 
     key_root = room / conf.get_relative_path("KEY_ROOT")
     blind = room / conf.get_relative_path("BLIND_TREE")

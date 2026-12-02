@@ -37,7 +37,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from .depth import strip_annotation, wordcount
+from ..text import strip_annotation
 from .runner import fail, ok, skip, truncated
 
 MIN_WORDS = 2000
@@ -87,9 +87,9 @@ def gate_21_repetition(ctx):
     checked = 0
     problems = []
     for path in files:
-        text = strip_annotation(path.read_text(encoding="utf-8"), flag)
-        if wordcount(text) < MIN_WORDS:
+        if ctx.doc_wordcount(path, flag) < MIN_WORDS:
             continue
+        text = strip_annotation(ctx.read_text(path), flag)
         checked += 1
         share = duplicate_paragraph_share(text)
         if share > THRESHOLD:

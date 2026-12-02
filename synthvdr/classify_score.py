@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .answer_key import ANSWER_KEY_NAME, _named
+from .jsonschema import validate_against_schema
 
 _CONFUSION_SHOW = 15
 
@@ -198,6 +199,12 @@ def load_classification_output(path: Path) -> ClassificationOutput:
                 "be scored, and a tool that skipped every document should "
                 "say so with per-document unsure records, not silence"
             )
+        schema_errors = validate_against_schema(doc, "classification-output.schema.json")
+        if schema_errors:
+            raise ClassificationOutputError(
+                f"{path}: does not match classification-output.schema.json — "
+                + "; ".join(schema_errors[:5])
+            )
         return ClassificationOutput(
             tool=doc.get("tool", "unknown"),
             room_hash=doc.get("room_hash", ""),
@@ -343,7 +350,7 @@ def score_classification(
     for path, truth in key_by_path.items():
         record = out_by_path[path]
         predicted = None if record.unsure else record.primary_workstream
-        if record.document_type == truth.document_type:
+        if not record.unsure and record.document_type == truth.document_type:
             type_correct += 1
         if record.unsure:
             unsure += 1

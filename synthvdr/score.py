@@ -76,6 +76,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import yaml
 
+from .jsonschema import validate_against_schema
 from .manifest import MANIFEST_NAME, RENDER_SUFFIXES
 from .schema import SEVERITIES, Distractor, FindingSet
 
@@ -539,12 +540,14 @@ def load_tool_output(path: Path) -> ToolOutput:
             raise ToolOutputError(
                 f"{path}: 'findings' must be a list, got {type(raw_findings).__name__}"
             )
+        schema_errors = validate_against_schema(doc, "tool-output.schema.json")
+        if schema_errors:
+            raise ToolOutputError(
+                f"{path}: does not match tool-output.schema.json — "
+                + "; ".join(schema_errors[:5])
+            )
         findings: List[ToolFinding] = []
-        for index, row in enumerate(raw_findings):
-            if not isinstance(row, dict):
-                raise ToolOutputError(
-                    f"{path}: findings[{index}] must be an object, got {type(row).__name__}"
-                )
+        for row in raw_findings:
             findings.append(
                 ToolFinding(
                     title=row.get("title", ""),
@@ -640,11 +643,15 @@ def score(
     # traps in the report. Measuring false alarms is a stated reason the
     # distractors exist at all, and a tool that takes two baits in one breath
     # is not the same result as one that takes a single bait.
-    distractor_docs = {d.location: d.id for d in distractors}
+    distractor_docs: Dict[str, Set[str]] = {}
+    for distractor in distractors:
+        distractor_docs.setdefault(distractor.location, set()).add(distractor.id)
     false_alarms: List[str] = []
     distractor_citations: List[str] = []
     for index, reported in enumerate(output.findings):
-        cited_ids = {distractor_docs[d] for d in reported.documents if d in distractor_docs}
+        cited_ids: Set[str] = set()
+        for doc_path in reported.documents:
+            cited_ids.update(distractor_docs.get(doc_path, ()))
         if not cited_ids:
             continue
         # Sorted before extending so the per-report contribution does not

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import List, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from ..namecheck import load_name_check, unresolved
 from ..names import (
@@ -91,7 +91,14 @@ def _read_lossy(path: Path) -> Tuple[str, bool]:
         return path.read_text(encoding="utf-8", errors="replace"), True
 
 
-def _hits(paths: List[Path], needles, pattern=None) -> Tuple[List[str], int]:
+def _hits(
+    paths: List[Path],
+    needles,
+    pattern=None,
+    reader: Optional[Callable[[Path], Tuple[str, bool]]] = None,
+    lower_reader: Optional[Callable[[Path], str]] = None,
+    pattern_prefilter: Optional[str] = None,
+) -> Tuple[List[str], int]:
     """Sweep each path's content AND filename for `needles` and `pattern`.
 
     The filename is swept alongside the content: a path is part of what the
@@ -101,21 +108,25 @@ def _hits(paths: List[Path], needles, pattern=None) -> Tuple[List[str], int]:
     decoding fallback, so callers can say so in `detail` rather than
     reporting a clean sweep of files that were never fully read.
     """
+    read = reader or _read_lossy
+    lowered_needles = [(needle, needle.lower()) for needle in needles]
+    prefilter_lower = pattern_prefilter.lower() if pattern_prefilter else None
     out: List[str] = []
     replaced = 0
     for path in paths:
-        text, needed_fallback = _read_lossy(path)
+        text, needed_fallback = read(path)
         if needed_fallback:
             replaced += 1
-        haystacks = (text.lower(), path.name.lower())
-        for needle in needles:
-            needle_lower = needle.lower()
-            if any(needle_lower in haystack for haystack in haystacks):
+        text_lower = lower_reader(path) if lower_reader is not None else text.lower()
+        name_lower = path.name.lower()
+        for needle, needle_lower in lowered_needles:
+            if needle_lower in text_lower or needle_lower in name_lower:
                 out.append(f"{path.name}: {needle!r}")
         if pattern:
-            match = pattern.search(text) or pattern.search(path.name)
-            if match:
-                out.append(f"{path.name}: {match.group(0)!r}")
+            if prefilter_lower is None or prefilter_lower in text_lower or prefilter_lower in name_lower:
+                match = pattern.search(text) or pattern.search(path.name)
+                if match:
+                    out.append(f"{path.name}: {match.group(0)!r}")
     return out, replaced
 
 
@@ -124,7 +135,9 @@ def gate_03_flag_leakage(ctx):
     if not files:
         return skip("3", "annotation-string leakage", f"{ctx.blind_root} absent or empty")
     strings = (ctx.conf.get("FLAG_STRING_1"), ctx.conf.get("FLAG_STRING_2"))
-    hits, replaced = _hits(files, strings)
+    hits, replaced = _hits(
+        files, strings, reader=ctx.read_text_lossy, lower_reader=ctx.read_text_lower
+    )
     if hits:
         return fail("3", "annotation-string leakage", truncated(hits) + _fallback_note(replaced))
     return ok("3", "annotation-string leakage", f"{len(files)} files clean" + _fallback_note(replaced))
@@ -134,7 +147,13 @@ def gate_04_vocabulary(ctx):
     files = ctx.blind_files()
     if not files:
         return skip("4", "blind-tree vocabulary sweep", f"{ctx.blind_root} absent or empty")
-    hits, replaced = _hits(files, ANSWER_KEY_NOUNS, finding_id_pattern(ctx.conf))
+    hits, replaced = _hits(
+        files,
+        ANSWER_KEY_NOUNS,
+        finding_id_pattern(ctx.conf),
+        reader=ctx.read_text_lossy,
+        lower_reader=ctx.read_text_lower,
+    )
     if hits:
         return fail("4", "blind-tree vocabulary sweep", truncated(hits) + _fallback_note(replaced))
     return ok("4", "blind-tree vocabulary sweep", f"{len(files)} files clean" + _fallback_note(replaced))
@@ -150,7 +169,13 @@ def gate_05_index_vocabulary(ctx):
         ctx.conf.get("FLAG_STRING_1"),
         ctx.conf.get("FLAG_STRING_2"),
     )
-    hits, replaced = _hits([index_path], needles, finding_id_pattern(ctx.conf))
+    hits, replaced = _hits(
+        [index_path],
+        needles,
+        finding_id_pattern(ctx.conf),
+        reader=ctx.read_text_lossy,
+        lower_reader=ctx.read_text_lower,
+    )
     if hits:
         return fail(
             "5",
@@ -166,14 +191,28 @@ def gate_12_key_containment(ctx):
     files = ctx.blind_files()
     if not files:
         return skip("12", "answer-key containment", f"{ctx.blind_root} absent or empty")
-    key_root = ctx.conf.get("KEY_ROOT")
-    hits, replaced = _hits(files, (key_root + "/",))
+    key_root = ctx.conf.get("KEY_ROOT").strip("/")
+    # Match KEY_ROOT with or without a trailing slash (e.g. "_key/findings.yaml"
+    # and bare "_key" / "`_key`"), while avoiding false hits inside ordinary
+    # identifiers like "primary_key" or slot names like "1.1.1_key-terms.md".
+    key_pattern = re.compile(
+        rf"(?<![A-Za-z0-9_]){re.escape(key_root)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+    hits, replaced = _hits(
+        files,
+        (),
+        pattern=key_pattern,
+        reader=ctx.read_text_lossy,
+        lower_reader=ctx.read_text_lower,
+        pattern_prefilter=key_root,
+    )
     if hits:
         return fail("12", "answer-key containment", truncated(hits) + _fallback_note(replaced))
     return ok(
         "12",
         "answer-key containment",
-        f"no reference to {key_root}/ in {len(files)} files" + _fallback_note(replaced),
+        f"no reference to {key_root} in {len(files)} files" + _fallback_note(replaced),
     )
 
 
@@ -291,14 +330,17 @@ def gate_14_unchecked_names(ctx):
     files = ctx.blind_files()
     if not files:
         return skip("14", "unchecked names", f"{ctx.blind_root} absent or empty" + unresolved_note)
+    frozen_cast = frozenset(cast)
     unchecked: Set[str] = set()
     replaced = 0
     for path in files:
-        text, needed_fallback = _read_lossy(path)
+        text, needed_fallback = ctx.read_text_lossy(path)
         if needed_fallback:
             replaced += 1
-        unchecked |= entity_tokens(mask_cast_names(text, cast))
-        unchecked |= entity_tokens(mask_cast_names(path.name, cast))
+        unchecked |= entity_tokens(
+            mask_cast_names(text, frozen_cast, _lowered=ctx.read_text_lower(path))
+        )
+        unchecked |= entity_tokens(mask_cast_names(path.name, frozen_cast))
     # An org chart's box, or a schedule whose heading has already said the
     # group name, holds the name shortened: "Imaging Ltd" for a cast
     # "Helmswick Imaging Limited". Masking cannot reach that — the full name

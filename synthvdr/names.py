@@ -245,27 +245,54 @@ def _as_key(raw: str) -> str:
 # word's own letter or non-letter. Removing a name never makes another appear,
 # because a word holds no whitespace and the replacement is a space, so testing
 # the text as it arrived is safe for every name in the loop.
+_LOOKALIKE_CHARS = ("\u0130", "\u0131", "\u017f", "\u212a")
 _ASCII_LOOKALIKES = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
+
+
+_WORD_EDGE = re.compile(r"[^\W_]")
+_ASCII_ALNUM = re.compile(r"[a-z0-9]+")
 
 
 @functools.lru_cache(maxsize=8)
 def _cast_masks(cast: frozenset) -> tuple:
-    """Each cast name's mask pattern, longest name first, with its words
-    lower-cased for `mask_cast_names`' pre-test — or None in place of the
-    words when one is not ASCII, which the pre-test cannot speak for, so
-    that name is always substituted."""
+    """Each cast name's mask pattern, longest name first, with its ASCII
+    alphanumeric pre-filter tokens and first-word anchor for fast masking.
+
+    Edges starting or ending on a letter or digit carry alphanumeric
+    boundaries (`(?<![^\\W_])` / `(?![^\\W_])`) so a cast name like "Ash Ltd"
+    cannot partially mask a different company ("Cash Ltd") or a longer word
+    ("Ash Ltds"), while still matching after underscores in slot filenames
+    like `1.1.1_Ash_Ltd.md`.
+    """
     masks = []
     for name in sorted(cast, key=lambda entry: (-len(entry), entry)):
         words = name.split()
         if not words:
             continue
-        pattern = re.compile(_WITHIN_NAME.join(re.escape(word) for word in words), re.IGNORECASE)
-        needles = tuple(word.lower() for word in words) if all(word.isascii() for word in words) else None
-        masks.append((pattern, needles))
+        body = _WITHIN_NAME.join(re.escape(word) for word in words)
+        prefix = r"(?<![^\W_])" if _WORD_EDGE.match(words[0][0]) else ""
+        suffix = r"(?![^\W_])" if _WORD_EDGE.match(words[-1][-1]) else ""
+        pattern = re.compile(prefix + body + suffix, re.IGNORECASE)
+        first_low = words[0].lower() if words[0].isascii() else None
+        if all(word.isascii() for word in words):
+            # Every alphanumeric run inside an ASCII cast word must appear as
+            # a whole `[a-z0-9]+` token in the folded lowercase haystack.
+            # Ordering distinctive (non-suffix, longest) tokens first lets
+            # absent cast names fail on the very first O(1) set lookup.
+            tokens = sorted(
+                {tok for word in words for tok in _ASCII_ALNUM.findall(word.lower())},
+                key=lambda tok: (tok in _SUFFIXES_LOWER, -len(tok)),
+            )
+            req_tokens = tuple(tokens) if tokens else None
+        else:
+            req_tokens = None
+        masks.append((pattern, req_tokens, first_low))
     return tuple(masks)
 
 
-def mask_cast_names(text: str, cast: Set[str]) -> str:
+def mask_cast_names(
+    text: str, cast: Set[str], *, _lowered: str | None = None
+) -> str:
     """Remove every known cast name from `text`, longest entry first.
 
     Run this before `entity_tokens` and what comes back carries only names
@@ -324,11 +351,49 @@ def mask_cast_names(text: str, cast: Set[str]) -> str:
     no literal to skip ahead to, so each substitution costs a full pass, and
     most cast names are absent from most documents.
     """
-    haystack = text.translate(_ASCII_LOOKALIKES).lower()
-    for pattern, needles in _cast_masks(frozenset(cast)):
-        if needles is not None and not all(needle in haystack for needle in needles):
+    if text.isascii() or not any(ch in text for ch in _LOOKALIKE_CHARS):
+        haystack = _lowered if _lowered is not None else text.lower()
+    else:
+        haystack = text.translate(_ASCII_LOOKALIKES).lower()
+    frozen_cast = cast if isinstance(cast, frozenset) else frozenset(cast)
+    masks = _cast_masks(frozen_cast)
+    if not masks:
+        return text
+    tok_set = set(_ASCII_ALNUM.findall(haystack))
+    same_len = len(haystack) == len(text)
+    for pattern, req_tokens, first_low in masks:
+        if req_tokens is not None and not all(tok in tok_set for tok in req_tokens):
             continue
-        text = pattern.sub(" ", text)
+        if first_low is not None and same_len:
+            idx = haystack.find(first_low)
+            if idx == -1:
+                continue
+            pieces: List[str] = []
+            low_pieces: List[str] = []
+            pos = 0
+            while idx != -1:
+                match = pattern.match(text, idx)
+                if match is not None:
+                    pieces.append(text[pos:idx])
+                    pieces.append(" ")
+                    low_pieces.append(haystack[pos:idx])
+                    low_pieces.append(" ")
+                    pos = match.end()
+                    idx = haystack.find(first_low, pos)
+                else:
+                    idx = haystack.find(first_low, idx + 1)
+            if pos:
+                pieces.append(text[pos:])
+                low_pieces.append(haystack[pos:])
+                text = "".join(pieces)
+                haystack = "".join(low_pieces)
+        else:
+            text = pattern.sub(" ", text)
+            if text.isascii() or not any(ch in text for ch in _LOOKALIKE_CHARS):
+                haystack = text.lower()
+            else:
+                haystack = text.translate(_ASCII_LOOKALIKES).lower()
+            same_len = len(haystack) == len(text)
     return text
 
 
