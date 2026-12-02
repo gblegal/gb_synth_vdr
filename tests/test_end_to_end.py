@@ -22,22 +22,22 @@ def ctx_for(room, strict=False):
     )
 
 
-def test_a_freshly_built_fixture_room_passes_every_gate(xs_room, capsys):
-    assert run_gates(ctx_for(xs_room), ALL_GATES) == 0
+def test_a_freshly_built_fixture_room_passes_every_gate(xs_room_readonly, capsys):
+    assert run_gates(ctx_for(xs_room_readonly), ALL_GATES) == 0
     out = capsys.readouterr().out
     assert "FAIL" not in out
 
 
-def test_strict_mode_is_clean_except_for_optional_renders(xs_room, capsys):
-    run_gates(ctx_for(xs_room, strict=True), ALL_GATES)
+def test_strict_mode_is_clean_except_for_optional_renders(xs_room_readonly, capsys):
+    run_gates(ctx_for(xs_room_readonly, strict=True), ALL_GATES)
     out = capsys.readouterr().out
     skipped = [line for line in out.splitlines() if line.startswith("SKIP")]
     assert all("render" in line for line in skipped), skipped
 
 
-def test_the_cli_runs_against_the_fixture(xs_room):
+def test_the_cli_runs_against_the_fixture(xs_room_readonly):
     result = subprocess.run(
-        [sys.executable, "-m", "synthvdr.qa", "--room", str(xs_room)],
+        [sys.executable, "-m", "synthvdr.qa", "--room", str(xs_room_readonly)],
         capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -140,10 +140,10 @@ def test_an_unaudited_finding_fails_gate_15(xs_room):
     assert run_gates(ctx_for(xs_room), ALL_GATES) == 1
 
 
-def test_scoring_the_sample_output_gives_the_expected_scorecard(xs_room):
-    findings = load_findings(xs_room / "_key" / "findings.yaml")
-    distractors = load_distractors(xs_room / "_key" / "distractors.yaml")
-    output = load_tool_output(xs_room / "tool-output-sample.json")
+def test_scoring_the_sample_output_gives_the_expected_scorecard(xs_room_readonly):
+    findings = load_findings(xs_room_readonly / "_key" / "findings.yaml")
+    distractors = load_distractors(xs_room_readonly / "_key" / "distractors.yaml")
+    output = load_tool_output(xs_room_readonly / "tool-output-sample.json")
     card = score(output, findings, distractors)
     assert card.recall == 0.75
     assert card.precision == 0.75

@@ -2,13 +2,103 @@
 
 from __future__ import annotations
 
+import importlib.resources
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 
 import yaml
 
-DEFAULT_DOMAIN_ROOT = Path(__file__).resolve().parent.parent / "domain" / "ma"
+DEFAULT_DOMAIN_PACK = "ma"
+
+
+def _bundled_domain_base() -> Optional[Path]:
+    """Return the root holding bundled domain packs inside an installed wheel."""
+    try:
+        ref = importlib.resources.files("synthvdr").joinpath("_bundled_domain")
+    except Exception:
+        return None
+    candidate = Path(str(ref))
+    return candidate if candidate.is_dir() else None
+
+
+def available_domain_packs() -> List[str]:
+    """Names of domain packs shipped with this checkout or wheel."""
+    found = set()
+    for base in (Path(__file__).resolve().parent.parent / "domain", _bundled_domain_base()):
+        if base is not None and base.is_dir():
+            for child in base.iterdir():
+                if child.is_dir() and (child / "sections.yaml").is_file():
+                    found.add(child.name)
+    return sorted(found)
+
+
+def resolve_domain_root(
+    pack_spec: Optional[Union[str, Path]] = None,
+    *,
+    relative_to: Optional[Path] = None,
+) -> Path:
+    """Resolve a domain pack name (e.g. `'ma'`) or directory path to its root.
+
+    Resolution order for a pack name:
+      1. Repository checkout sibling (`<repo>/domain/<name>`) — editable
+         installs and `tools/build-claude-skills.sh` bundles.
+      2. Bundled wheel package data (`importlib.resources.files("synthvdr") /
+         "_bundled_domain" / <name>`) — non-editable `pip install` wheels.
+
+    If `pack_spec` is a `Path` or looks like a filesystem path (contains a
+    separator, starts with `.`, or exists as a directory), it is resolved
+    directly (relative paths against `relative_to` when supplied).
+    """
+    if pack_spec is None or (isinstance(pack_spec, str) and not pack_spec.strip()):
+        name = DEFAULT_DOMAIN_PACK
+    elif isinstance(pack_spec, Path):
+        if not pack_spec.is_dir():
+            raise DomainError(f"domain pack directory not found: {pack_spec}")
+        return pack_spec
+    else:
+        raw = pack_spec.strip()
+        looks_like_path = "/" in raw or "\\" in raw or raw.startswith(".")
+        candidate = Path(raw)
+        if not candidate.is_absolute() and relative_to is not None and looks_like_path:
+            candidate = relative_to / candidate
+        if looks_like_path or candidate.is_dir():
+            if not candidate.is_dir():
+                raise DomainError(f"domain pack directory not found: {candidate}")
+            return candidate
+        name = raw
+
+    checkout = Path(__file__).resolve().parent.parent / "domain" / name
+    if checkout.is_dir():
+        return checkout
+    bundled_base = _bundled_domain_base()
+    if bundled_base is not None:
+        bundled = bundled_base / name
+        if bundled.is_dir():
+            return bundled
+
+    known = available_domain_packs()
+    raise DomainError(
+        f"unknown domain pack {name!r} — available bundled pack(s): "
+        f"{', '.join(known) or '(none)'}; or pass a path to a custom domain-pack directory"
+    )
+
+
+DEFAULT_DOMAIN_ROOT = resolve_domain_root(DEFAULT_DOMAIN_PACK)
+
+
+def domain_root_for_room(conf) -> Path:
+    """Resolve the domain pack root configured by `conf`'s optional `DOMAIN_PACK`."""
+    from .roomconf import domain_pack
+
+    spec = domain_pack(conf)
+    base = conf.path.parent if getattr(conf, "path", None) is not None else None
+    return resolve_domain_root(spec, relative_to=base)
+
+
+def load_domain_for_room(conf) -> "DomainPack":
+    """Load the `DomainPack` selected by `conf`'s optional `DOMAIN_PACK`."""
+    return load_domain(domain_root_for_room(conf))
 
 
 class DomainError(Exception):
@@ -23,6 +113,10 @@ class Section:
     workstream: str
     weight: float
     subsections: List[str]
+    # Default finding-ID prefix for this section's workstream (e.g. "CORP", "ENV").
+    # Optional so legacy or custom sections.yaml rows without it still load;
+    # when present, it replaces fragile positional zipping against room.conf.
+    finding_prefix: str = ""
     # A section no room may drop. `DomainPack.subset` refuses a subset that
     # omits one. Defaulted so a sections.yaml row without the key still splats
     # into Section(**row), which is how load_domain builds these.
@@ -87,6 +181,11 @@ class DomainPack:
     default_archetype: str
     tier_f_floor: int
     finding_archetypes: Dict[str, List[str]]
+    # Optional classifier-team metadata declared by the domain pack so custom
+    # packs can define their own valid team IDs without editing answer_key.py.
+    classifier_teams: FrozenSet[str] = field(default_factory=frozenset)
+    retired_classifier_teams: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    teams_as_of: str = ""
     # True on a pack `subset()` produced. Read by `workstreams()`, which refuses
     # to answer on one — see that method for why.
     is_subset: bool = False
@@ -139,6 +238,26 @@ class DomainPack:
                 f"({self.tier_f_floor}) — a tier-A anchor must never be held to a "
                 "lower depth standard than tier-F filler"
             )
+
+        seen_prefixes: Dict[str, str] = {}
+        for section in self.sections:
+            if not section.finding_prefix:
+                continue
+            owner = seen_prefixes.get(section.finding_prefix)
+            if owner is not None:
+                raise DomainError(
+                    f"duplicate finding_prefix {section.finding_prefix!r} on sections "
+                    f"{owner!r} and {section.dir_name!r}"
+                )
+            seen_prefixes[section.finding_prefix] = section.dir_name
+
+    def finding_prefixes(self) -> Dict[str, str]:
+        """`{workstream: finding_prefix}` for every section declaring `finding_prefix`."""
+        return {s.workstream: s.finding_prefix for s in self.sections if s.finding_prefix}
+
+    def default_finding_prefixes_str(self) -> str:
+        """Pipe-separated `FINDING_PREFIXES` value in canonical section order."""
+        return "|".join(s.finding_prefix for s in self.sections if s.finding_prefix)
 
     def section_dirs(self) -> List[str]:
         return [s.dir_name for s in self.sections]
@@ -245,8 +364,16 @@ def _read(path: Path) -> dict:
 
 
 def load_domain(root: Path) -> DomainPack:
-    sections = [Section(**row) for row in _read(root / "sections.yaml")["sections"]]
+    sections_doc = _read(root / "sections.yaml")
+    sections = [Section(**row) for row in sections_doc["sections"]]
     sections.sort(key=lambda s: s.number)
+
+    classifier_teams = frozenset(sections_doc.get("classifier_teams") or ())
+    raw_retired = sections_doc.get("retired_classifier_teams") or {}
+    retired_classifier_teams = {
+        str(k): tuple(v) for k, v in raw_retired.items()
+    }
+    teams_as_of = str(sections_doc.get("teams_as_of") or "")
 
     arch_doc = _read(root / "archetypes.yaml")
     archetypes = {
@@ -303,6 +430,9 @@ def load_domain(root: Path) -> DomainPack:
             default_archetype=arch_doc["default_archetype"],
             tier_f_floor=arch_doc["tier_f_floor"],
             finding_archetypes=finding_archetypes,
+            classifier_teams=classifier_teams,
+            retired_classifier_teams=retired_classifier_teams,
+            teams_as_of=teams_as_of,
         )
     except DomainError as exc:
         raise DomainError(f"{root}: {exc}") from exc

@@ -15,7 +15,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import yaml
 
 from .answer_key import consolidate_wave_labels, labels_outside_vocabulary, load_vocabulary
-from .domain import DEFAULT_DOMAIN_ROOT, load_domain
+from .domain import domain_root_for_room, load_domain
 from .houseforms import (
     authored_paths,
     derivation_problems,
@@ -122,7 +122,7 @@ def select_wave(
     batch_size: int = 45,
     max_batches: int = 5,
     seed_derived: bool = True,
-    domain_root: Path = DEFAULT_DOMAIN_ROOT,
+    domain_root: Optional[Path] = None,
 ) -> WaveSelection:
     """Select the next wave's author batches from disk state.
 
@@ -154,8 +154,9 @@ def select_wave(
     lengths: Optional[Lengths] = None
 
     if mode == "long":
-        pack = load_domain(domain_root)
-        lengths = load_lengths(domain_root, pack)
+        resolved_domain = domain_root if domain_root is not None else domain_root_for_room(conf)
+        pack = load_domain(resolved_domain)
+        lengths = load_lengths(resolved_domain, pack)
         fams = families(slots, lengths)
         hf_paths = house_form_paths(fams)
         parents = house_form_of(fams)
@@ -328,7 +329,7 @@ class WaveCheckReport:
 
 
 def check_wave(
-    room: Path, conf: RoomConf, *, domain_root: Path = DEFAULT_DOMAIN_ROOT
+    room: Path, conf: RoomConf, *, domain_root: Optional[Path] = None
 ) -> WaveCheckReport:
     """Run all post-wave author checks: depth floors (plus long-mode part
     counts for thin agreements), long-mode house-form derivations, and eval-room
@@ -338,9 +339,10 @@ def check_wave(
 
     key_root = room / conf.get_relative_path("KEY_ROOT")
     blind = room / conf.get_relative_path("BLIND_TREE")
-    pack = load_domain(domain_root)
+    resolved_domain = domain_root if domain_root is not None else domain_root_for_room(conf)
+    pack = load_domain(resolved_domain)
     mode = doc_length(conf)
-    lengths = load_lengths(domain_root, pack) if mode == "long" else None
+    lengths = load_lengths(resolved_domain, pack) if mode == "long" else None
 
     anchors_path = key_root / "anchors.csv"
     if not anchors_path.is_file():
@@ -473,7 +475,7 @@ class ConsolidationSummary:
 
 
 def consolidate_wave(
-    room: Path, conf: RoomConf, *, domain_root: Path = DEFAULT_DOMAIN_ROOT
+    room: Path, conf: RoomConf, *, domain_root: Optional[Path] = None
 ) -> ConsolidationSummary:
     """Consolidate `_key/incoming/*.yaml` into `_key/findings.yaml`,
     `_key/labels.yaml`, `_key/build-status.md`, `room.conf` (if new findings
@@ -485,11 +487,21 @@ def consolidate_wave(
     status_path = key_root / "build-status.md"
     labels_path = key_root / "labels.yaml"
 
-    pack = load_domain(domain_root)
+    resolved_domain = domain_root if domain_root is not None else domain_root_for_room(conf)
+    pack = load_domain(resolved_domain)
     existing = load_findings(findings_path) if findings_path.is_file() else FindingSet([], conf.get("ROOM_CODENAME"))
-    prefix_for_workstream = derive_prefix_for_workstream(
-        pack.workstreams(), conf.get("FINDING_PREFIXES").split("|"), existing.findings
-    )
+    declared_prefixes = pack.finding_prefixes()
+    conf_prefixes = conf.get("FINDING_PREFIXES").split("|")
+    if len(conf_prefixes) == len(pack.workstreams()):
+        prefix_for_workstream = derive_prefix_for_workstream(
+            pack.workstreams(), conf_prefixes, existing.findings
+        )
+    elif len(declared_prefixes) == len(pack.sections):
+        prefix_for_workstream = declared_prefixes
+    else:
+        prefix_for_workstream = derive_prefix_for_workstream(
+            pack.workstreams(), conf_prefixes, existing.findings
+        )
     already_mapped = (
         parse_new_findings_ledger(status_path.read_text(encoding="utf-8"))
         if status_path.is_file()
@@ -604,7 +616,7 @@ def check_findings_registry(
     conf: RoomConf,
     *,
     sync_carriers: bool = False,
-    domain_root: Path = DEFAULT_DOMAIN_ROOT,
+    domain_root: Optional[Path] = None,
 ) -> Tuple[List[str], int]:
     """Validate `_key/findings.yaml` + `_key/distractors.yaml` at Gate B:
     internal consistency, section-subset placement, long-mode house-form
@@ -625,8 +637,9 @@ def check_findings_registry(
     if doc_length(conf) == "long":
         anchors_path = key_root / "anchors.csv"
         if anchors_path.is_file():
-            pack = load_domain(domain_root)
-            lengths = load_lengths(domain_root, pack)
+            resolved_domain = domain_root if domain_root is not None else domain_root_for_room(conf)
+            pack = load_domain(resolved_domain)
+            lengths = load_lengths(resolved_domain, pack)
             hf = house_form_paths(families(read_slot_manifest(anchors_path), lengths))
             hits = sorted(load_bearing_paths(findings, distractors) & hf)
             for path in hits:

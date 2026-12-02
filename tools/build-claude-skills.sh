@@ -61,6 +61,9 @@ for skill in "${SKILLS[@]}"; do
     mkdir -p "$dst/domain"
     cp -R "$repo_root/synthvdr" "$dst/synthvdr"
     cp -R "$repo_root/domain/ma" "$dst/domain/ma"
+    if [ -d "$repo_root/schemas" ]; then
+        cp -R "$repo_root/schemas" "$dst/schemas"
+    fi
     find "$dst" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
 
     VERSION="$version" python3 - "$src" "$dst/SKILL.md" <<'PY'

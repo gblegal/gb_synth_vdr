@@ -277,6 +277,10 @@ def answer_key_records(
             "in the path, or a document since removed: " + _named(phantom)
         )
 
+    valid_teams = pack.classifier_teams or CLASSIFIER_TEAMS
+    retired_teams = pack.retired_classifier_teams or RETIRED_TEAMS
+    teams_as_of = pack.teams_as_of or TEAMS_AS_OF
+
     records = []
     for rel in docs:
         parts = rel.split("/")
@@ -291,35 +295,42 @@ def answer_key_records(
         # A document directly under its section has no subsection folder.
         subsection_dir = parts[1] if len(parts) > 2 else ""
         team = section.classifier_workstream_for(subsection_dir)
-        _check_team(team, section_dir)
+        _check_team(team, section_dir, valid_teams, retired_teams, teams_as_of)
         records.append(
             {
                 "source_path": rel,
                 "document_type": labels[rel],
                 "primary_workstream": team,
                 "secondary_workstreams": [],
-                "teams_as_of": TEAMS_AS_OF,
+                "teams_as_of": teams_as_of,
             }
         )
     return records
 
 
-def _check_team(team: str, section_dir: str) -> None:
-    """Refuse a team gb-docclass does not issue on TEAMS_AS_OF, naming the
-    section, so a stale or misspelt ID in sections.yaml never reaches a key."""
-    if team in CLASSIFIER_TEAMS:
+def _check_team(
+    team: str,
+    section_dir: str,
+    valid_teams=CLASSIFIER_TEAMS,
+    retired_teams=RETIRED_TEAMS,
+    teams_as_of: str = TEAMS_AS_OF,
+) -> None:
+    """Refuse a team the domain pack's classifier team list does not issue,
+    naming the section, so a stale or misspelt ID in sections.yaml never
+    reaches a key."""
+    if team in valid_teams:
         return
-    if team in RETIRED_TEAMS:
+    if team in retired_teams:
         raise AnswerKeyError(
             f"section {section_dir} names {team!r}, which gb-docclass retired "
-            f"on document list {TEAMS_AS_OF}; it became "
-            f"{' and '.join(RETIRED_TEAMS[team])} — name the one this "
+            f"on document list {teams_as_of}; it became "
+            f"{' and '.join(retired_teams[team])} — name the one this "
             "section's documents belong to in sections.yaml"
         )
     raise AnswerKeyError(
         f"section {section_dir} names {team!r}, which is not one of "
-        f"gb-docclass's teams on document list {TEAMS_AS_OF}: "
-        + ", ".join(sorted(CLASSIFIER_TEAMS))
+        f"the classifier teams on document list {teams_as_of}: "
+        + ", ".join(sorted(valid_teams))
     )
 
 

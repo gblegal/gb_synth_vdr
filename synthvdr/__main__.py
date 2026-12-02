@@ -256,7 +256,7 @@ def _run_answerkey(args) -> int:
         build_answer_key,
         load_vocabulary,
     )
-    from .domain import DEFAULT_DOMAIN_ROOT, DomainError, load_domain
+    from .domain import DomainError, domain_root_for_room, load_domain
 
     try:
         conf = load_room_conf(args.room / "room.conf")
@@ -293,7 +293,7 @@ def _run_answerkey(args) -> int:
         )
 
     try:
-        pack = load_domain(DEFAULT_DOMAIN_ROOT)
+        pack = load_domain(domain_root_for_room(conf))
         out = build_answer_key(args.room, conf, pack, vocabulary=vocabulary)
     except (RoomConfError, DomainError, AnswerKeyError) as exc:
         return _refuse("answerkey", exc)
@@ -389,7 +389,7 @@ def _run_manifest(args) -> int:
 
 def _run_pages(args) -> int:
     """`pages --room . [--estimate]` — see synthvdr.pagereport."""
-    from .domain import DEFAULT_DOMAIN_ROOT, load_domain
+    from .domain import DomainError, domain_root_for_room, load_domain
     from .lengths import load_lengths
     from .pagereport import page_report, scan_estimate
     from .roomconf import doc_length
@@ -410,7 +410,11 @@ def _run_pages(args) -> int:
     if doc_length(conf) != "long":
         print("DOC_LENGTH is short — there are no length bands to report")
         return 0
-    lengths = load_lengths(DEFAULT_DOMAIN_ROOT, load_domain(DEFAULT_DOMAIN_ROOT))
+    try:
+        dom_root = domain_root_for_room(conf)
+        lengths = load_lengths(dom_root, load_domain(dom_root))
+    except DomainError as exc:
+        return _refuse("pages", exc)
     for line in page_report(blind, args.room / f"{blind_rel.rstrip('/')}-pdf", lengths):
         print(line)
     return 0
@@ -688,6 +692,20 @@ def _run_write_scanned(args) -> int:
     return 0
 
 
+def _run_version_check(args) -> int:
+    from .version_guard import VersionMismatchError, check_plugin_version
+
+    try:
+        version = check_plugin_version(
+            expected_version=args.expected,
+            plugin_root=args.plugin_dir,
+        )
+    except VersionMismatchError as exc:
+        return _refuse("version-check", exc)
+    print(f"synthvdr {version} — plugin and package versions match.")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="synthvdr", description="synth-vdr tools.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -908,7 +926,22 @@ def main(argv=None) -> int:
     write_scanned_parser.add_argument("--room", type=Path, default=Path("."))
     write_scanned_parser.add_argument("--count", type=int, default=None)
 
+    version_check_parser = subparsers.add_parser(
+        "version-check",
+        help="Verify that the installed synthvdr package version matches the Claude Code plugin.",
+    )
+    version_check_parser.add_argument("--expected", default=None)
+    version_check_parser.add_argument("--plugin-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
+
+    if args.command != "version-check":
+        from .version_guard import VersionMismatchError, check_plugin_version
+
+        try:
+            check_plugin_version()
+        except VersionMismatchError as exc:
+            return _refuse(args.command, exc)
 
     dispatch = {
         "answerkey": _run_answerkey,
@@ -929,6 +962,7 @@ def main(argv=None) -> int:
         "subset": _run_subset,
         "render-docx": _run_render_docx,
         "write-scanned": _run_write_scanned,
+        "version-check": _run_version_check,
     }
     handler = dispatch.get(args.command)
     if handler is not None:

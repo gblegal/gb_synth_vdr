@@ -98,7 +98,7 @@ claude plugin install synth-vdr@synth-vdr
 claude plugin list
 ```
 
-The last command shows the version you now have: 0.19.0 at the time of writing.
+The last command shows the version you now have (for example `0.25.0`).
 
 **2. Install the Python package at the same version.** Every release is tagged
 `synth-vdr--v<version>`. Give the package an environment of its own:
@@ -107,15 +107,16 @@ The last command shows the version you now have: 0.19.0 at the time of writing.
 python3 -m venv ~/.venvs/synth-vdr
 source ~/.venvs/synth-vdr/bin/activate
 python -m pip install --upgrade pip
-pip install -e "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v0.19.0#egg=synthvdr"
-python -c "import synthvdr; print(synthvdr.__version__)"
+pip install "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v0.25.0"
+synthvdr version-check
 ```
 
-The last command should print the version `claude plugin list` showed. Do not drop the `-e`.
-The package reads its domain pack from the repository folder it sits in, and only an editable
-install keeps that folder. Without it, every import works and the first skill fails on a
-missing `domain/ma/sections.yaml`. The pip upgrade is there for the Python 3.9 that ships with
-macOS, whose pip is too old for this kind of install.
+The last command prints the installed package version and verifies parity against any active
+plugin manifest (`CLAUDE_PLUGIN_ROOT`). Standard wheel installs ship the `domain/` packs and
+`schemas/` inside the package via `importlib.resources` (so `-e` is no longer required outside
+local development), and expose both `synthvdr` and `synthvdr-qa` console scripts alongside
+`python3 -m synthvdr`. The pip upgrade is there for the Python 3.9 that ships with macOS,
+whose pip is too old for PEP 621 installs.
 
 **3. Start a room.** Make an empty folder, start Claude Code in it with the environment
 active, and run `/vdr-scope`:
@@ -141,7 +142,7 @@ claude plugin marketplace update synth-vdr
 claude plugin update synth-vdr@synth-vdr
 claude plugin list
 source ~/.venvs/synth-vdr/bin/activate
-pip install -e "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v<version>#egg=synthvdr"
+pip install "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v<version>"
 ```
 
 Restart Claude Code afterwards: a running session keeps the skills it started with.
