@@ -1285,36 +1285,19 @@ def test_adjudications_example_in_score_skill_loads_via_the_real_parser(tmp_path
 
 
 def test_pyproject_declares_its_own_packages():
-    """`pip install -e .` — the first command in TECHNICAL-NOTES §1 — must actually work.
-
-    This repository is a flat layout: `synthvdr/` sits beside `agents/`, `skills/`,
-    `domain/`, `schemas/`, `fixtures/`, `tests/` and `tools/`. Given more than one
-    top-level candidate and no explicit declaration, setuptools refuses to build at all
-    ("Multiple top-level packages discovered in a flat-layout"), and every documented
-    install command fails.
-
-    Nothing else in this suite catches that, because pytest imports `synthvdr` from the
-    repo root — the tested path and the *documented* path are disjoint, which is exactly
-    how the defect this test guards reached master. Assert the declaration is present and
-    still resolves to the Python package alone.
+    """`pip install .` and `pip install -e .` must both build cleanly in this
+    flat-layout repo, and ship `domain/` and `schemas/` inside the wheel.
     """
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "[build-system]" in text, "pyproject.toml declares no build backend"
-    assert "[tool.setuptools.packages.find]" in text, (
-        "pyproject.toml does not declare its packages, so setuptools falls back to "
-        "flat-layout auto-discovery and refuses to build"
+    assert "[tool.setuptools]" in text and "packages =" in text, (
+        "pyproject.toml must explicitly declare its packages for flat-layout builds"
     )
+    assert "[tool.setuptools.package-dir]" in text
+    assert '"synthvdr._bundled_domain" = "domain"' in text
+    assert '"synthvdr._bundled_schemas" = "schemas"' in text
+    assert "[project.scripts]" in text
 
-    # Every importable package in the repo, discovered the way setuptools would, but
-    # without importing setuptools — a bare venv on 3.12+ no longer ships it, and this
-    # test must not need a build backend installed to say whether one is configured.
-    #
-    # Dot-directories are skipped wholesale rather than named one at a time. `.venv` used
-    # to be the only one worth excluding, until a git worktree checked out under
-    # `.claude/worktrees/` put a second copy of this entire repo inside the first: the walk
-    # then found `.claude.worktrees.<name>.synthvdr` and the assertion below failed on the
-    # main checkout while passing inside the worktree. Nothing under a dot-directory is an
-    # importable package of THIS project, whatever the next tool to create one calls it.
     packages = {
         ".".join(d.relative_to(ROOT).parts)
         for d in ROOT.rglob("__init__.py")
@@ -1323,14 +1306,8 @@ def test_pyproject_declares_its_own_packages():
         and "build" not in d.parts
     }
     assert packages == {"synthvdr", "synthvdr.qa", "synthvdr.render", "tests"}, packages
-
-    # Everything the wheel must carry is matched by the declared `synthvdr*` glob; `tests`
-    # is the one package outside it and is deliberately not shipped.
     assert {p for p in packages if p.startswith("synthvdr")} == packages - {"tests"}
 
-    # The stanza is only necessary because discovery is genuinely ambiguous here. If this
-    # ever stops being true the repo has been restructured, and the reasoning above —
-    # and the comment in pyproject.toml — needs revisiting rather than silently holding.
     top_level = {p.name for p in ROOT.iterdir() if p.is_dir() and not p.name.startswith(".")}
     assert len(top_level) > 1, top_level
 
@@ -1368,18 +1345,12 @@ def test_every_make_target_the_docs_tell_you_to_run_exists():
     assert not missing, f"documented but not declared in the Makefile: {missing}"
 
 
-def test_every_documented_install_from_github_is_editable():
-    """A plain `pip install "git+https://…@<tag>"` is the obvious command and the
-    wrong one. Only `synthvdr/` goes into the wheel, and `DEFAULT_DOMAIN_ROOT` is
-    `<package>/../domain/ma`, so a site-packages install imports cleanly, answers
-    every `--help`, and fails on the first skill with `domain pack file missing`.
-    Nothing in this suite would notice, because pytest imports from the checkout,
-    where the domain pack is always beside the package.
-
-    `-e` with a VCS URL clones the whole repository into the environment and keeps
-    it there, which is the only form of the GitHub install that works. Every such
-    command in a ```bash fence of the docs must carry it, and pin a release tag
-    rather than float on master, so the package matches the plugin version.
+def test_every_documented_install_from_github_is_pinned_to_a_release_tag():
+    """Every GitHub `pip install` command in the docs must pin a release tag
+    (`@synth-vdr--v...`) rather than floating on master so the package matches
+    the installed Claude Code plugin version. Both standard wheel installs and
+    editable (`-e`) installs are supported now that `domain/` and `schemas/`
+    ship inside the wheel.
     """
     import re
 
@@ -1393,9 +1364,9 @@ def test_every_documented_install_from_github_is_editable():
 
     assert commands, "no `pip install git+…` command found in the docs — has the install wiring changed?"
     for name, line in commands:
-        assert re.search(r"pip install (\S+ )*-e ", line), f"{name}: install from GitHub is not editable: {line}"
         assert "@synth-vdr--v" in line, f"{name}: install from GitHub is not pinned to a release tag: {line}"
-        assert "#egg=synthvdr" in line, f"{name}: editable VCS install does not name the project: {line}"
+        if re.search(r"pip install (\S+ )*-e ", line):
+            assert "#egg=synthvdr" in line, f"{name}: editable VCS install does not name the project: {line}"
 
 
 def test_the_licence_file_matches_what_the_manifests_declare():
@@ -2137,6 +2108,7 @@ def test_build_claude_skills_bundles_the_package_beside_its_domain_pack(tmp_path
 
     assert "vdr-qa/synthvdr/__init__.py" in names
     assert "vdr-qa/domain/ma/sections.yaml" in names
+    assert "vdr-qa/schemas/findings.schema.json" in names
     assert not [n for n in names if "__pycache__" in n], "bundle carries __pycache__"
     assert {n.split("/")[0] for n in names} == {"vdr-qa"}, (
         "claude.ai needs the skill FOLDER at the zip root, nothing beside it"

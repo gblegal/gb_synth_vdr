@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from ..domain import DEFAULT_DOMAIN_ROOT, DomainPack, load_domain
+from ..domain import DomainPack, domain_root_for_room, load_domain
 from ..lengths import Lengths, load_lengths
 from ..roomconf import room_files
 from ..slots import Slot, read_anchors_csv, read_slot_manifest
@@ -207,15 +207,15 @@ class GateContext:
         return dict(self._blind_md_texts_cache)
 
     def domain(self) -> DomainPack:
-        """Cached default domain pack."""
+        """Cached domain pack selected by `room.conf`'s optional `DOMAIN_PACK`."""
         if self._domain_cache is None:
-            self._domain_cache = load_domain(DEFAULT_DOMAIN_ROOT)
+            self._domain_cache = load_domain(domain_root_for_room(self.conf))
         return self._domain_cache
 
     def lengths(self) -> Lengths:
-        """Cached length bands for the default domain pack."""
+        """Cached length bands for the room's domain pack."""
         if self._lengths_cache is None:
-            self._lengths_cache = load_lengths(DEFAULT_DOMAIN_ROOT, self.domain())
+            self._lengths_cache = load_lengths(domain_root_for_room(self.conf), self.domain())
         return self._lengths_cache
 
     def anchors_tiers(self) -> Optional[Dict[str, str]]:

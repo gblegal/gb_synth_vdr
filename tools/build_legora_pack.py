@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Dict, List
@@ -188,8 +189,9 @@ def build(sources: Path, out: Path, docx: bool) -> List[str]:
     return summary
 
 
-def check(sources: Path, out: Path) -> List[str]:
-    """Every way the pack at `out` differs from a fresh render of `sources`."""
+def check(sources: Path, out: Path, *, require_docx: bool = False) -> List[str]:
+    """Every way the pack at `out` differs from a fresh render of `sources`:
+    Markdown files, per-skill `.zip` archives, and `.docx` reference copies."""
     if not out.is_dir():
         return [f"{out} does not exist; build the pack first (make legora)"]
     expected = markdown_files(sources)
@@ -204,6 +206,92 @@ def check(sources: Path, out: Path) -> List[str]:
         rel = path.relative_to(out).as_posix()
         if rel not in expected:
             stale.append(f"{rel} is in the built pack but has no source")
+
+    # Verify .docx reference copies whenever any .docx is present (a full build)
+    # or the caller explicitly passed --require-docx.
+    expected_ref_docx = {
+        str(Path(rel).with_suffix(".docx"))
+        for rel in expected
+        if "/references/" in rel
+    }
+    built_docx = {
+        path.relative_to(out).as_posix(): path
+        for path in sorted(out.rglob("*.docx"))
+        if path.is_file()
+    }
+    for rel in sorted(set(built_docx) - expected_ref_docx):
+        stale.append(f"{rel} is in the built pack but has no reference source")
+    if require_docx or built_docx:
+        has_pandoc = bool(shutil.which("pandoc"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for rel in sorted(expected_ref_docx):
+                docx_path = out / rel
+                if not docx_path.is_file():
+                    stale.append(f"{rel} is missing from the built pack")
+                    continue
+                if not zipfile.is_zipfile(docx_path):
+                    stale.append(f"{rel} is not a valid .docx archive")
+                    continue
+                with zipfile.ZipFile(docx_path) as archive:
+                    if "word/document.xml" not in archive.namelist():
+                        stale.append(f"{rel} is missing word/document.xml")
+                        continue
+                md_rel = str(Path(rel).with_suffix(".md"))
+                if has_pandoc and md_rel in expected:
+                    src_md = tmp_dir / Path(md_rel).name
+                    fresh_docx = tmp_dir / Path(rel).name
+                    src_md.write_text(expected[md_rel], encoding="utf-8")
+                    res = subprocess.run(
+                        ["pandoc", str(src_md), "-o", str(fresh_docx)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res.returncode == 0:
+                        repack_without_the_clock(fresh_docx)
+                        if docx_path.read_bytes() != fresh_docx.read_bytes():
+                            stale.append(f"{rel} in the built pack differs from a fresh render")
+
+    # Verify per-skill .zip archives exist, are valid zips, and match the skill
+    # folder on disk byte-for-byte (with no orphaned archives).
+    expected_skills = skills(sources)
+    expected_zips = {f"skills/{skill}.zip" for skill in expected_skills}
+    built_zips = {
+        path.relative_to(out).as_posix()
+        for path in sorted((out / "skills").glob("*.zip"))
+        if path.is_file()
+    } if (out / "skills").is_dir() else set()
+    for rel in sorted(built_zips - expected_zips):
+        stale.append(f"{rel} is in the built pack but has no skill source")
+
+    for skill in expected_skills:
+        zip_rel = f"skills/{skill}.zip"
+        zip_path = out / zip_rel
+        folder = out / "skills" / skill
+        if not zip_path.is_file():
+            stale.append(f"{zip_rel} is missing from the built pack")
+            continue
+        if not zipfile.is_zipfile(zip_path):
+            stale.append(f"{zip_rel} is not a valid zip archive")
+            continue
+        expected_entries: Dict[str, bytes] = {}
+        if folder.is_dir():
+            for path in sorted(folder.rglob("*")):
+                if path.is_file():
+                    expected_entries[
+                        f"{skill}/{path.relative_to(folder).as_posix()}"
+                    ] = path.read_bytes()
+        with zipfile.ZipFile(zip_path) as archive:
+            actual_names = sorted(archive.namelist())
+            if actual_names != sorted(expected_entries):
+                stale.append(
+                    f"{zip_rel} entries {actual_names} do not match built skill folder "
+                    f"{sorted(expected_entries)}"
+                )
+            else:
+                for entry_name, want_bytes in expected_entries.items():
+                    if archive.read(entry_name) != want_bytes:
+                        stale.append(f"{zip_rel} entry {entry_name} differs from built folder")
     return stale
 
 
@@ -215,10 +303,15 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--check", action="store_true", help="build nothing; fail if the pack at --out lags its sources"
     )
+    parser.add_argument(
+        "--require-docx",
+        action="store_true",
+        help="with --check, fail if Word (.docx) reference copies are absent",
+    )
     args = parser.parse_args(argv)
     try:
         if args.check:
-            stale = check(args.sources, args.out)
+            stale = check(args.sources, args.out, require_docx=args.require_docx)
             if stale:
                 print("The Legora pack is stale:")
                 for line in stale:

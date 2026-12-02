@@ -96,6 +96,11 @@ SCAN_PROFILES = ("none", "office")
 # a later wave whose room.conf disagrees.
 DOC_LENGTHS = ("short", "long")
 
+# Default domain pack name when `DOMAIN_PACK` is absent from `room.conf`.
+# A room may override this with another bundled pack name (e.g. "ma") or a
+# filesystem path to a custom domain-pack directory.
+DEFAULT_DOMAIN_PACK = "ma"
+
 # Keys whose values are relative filesystem paths under the room root. Tools
 # that turn these into real paths (e.g. synthvdr.twin.build_flagged_tree)
 # call shutil.rmtree on the result, so a bad value here is a destructive-path
@@ -562,6 +567,13 @@ def load_room_conf(path: Path) -> RoomConf:
             f"{', '.join(DOC_LENGTHS)}, or omitted entirely (which means 'short')."
         )
 
+    if "DOMAIN_PACK" in values and not values["DOMAIN_PACK"].strip():
+        raise RoomConfError(
+            f"{path}: DOMAIN_PACK is empty — name a bundled domain pack (e.g. "
+            f"{DEFAULT_DOMAIN_PACK!r}) or a path to a custom domain-pack directory, "
+            "or omit the key to use the default."
+        )
+
     # Property 1 + Property 2 over every path-valued key at once. The room
     # root is path.parent — room.conf sits at the top of the room it
     # describes. This is a load-time snapshot: build_flagged_tree runs the
@@ -579,3 +591,8 @@ def doc_length(conf: RoomConf) -> str:
     `load_room_conf` has already refused any value outside DOC_LENGTHS.
     """
     return conf.values.get("DOC_LENGTH", "short")
+
+
+def domain_pack(conf: RoomConf) -> str:
+    """The room's DOMAIN_PACK selector, defaulting to `DEFAULT_DOMAIN_PACK` ("ma")."""
+    return conf.values.get("DOMAIN_PACK", DEFAULT_DOMAIN_PACK)

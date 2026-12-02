@@ -54,7 +54,7 @@ assert tuple(ROOM_CONF_DEFAULTS) == REQUIRED_KEYS, (
 # misspelt override (EXPECTED_KDP_CARRIER=2) would otherwise write a line the
 # loader accepts and nothing reads, leaving the default standing under a call
 # site that appears to set it: the silent default this helper exists to stop.
-ROOM_CONF_OPTIONAL_KEYS = ("ROOM_ROLE", "SCAN_PROFILE", "DOC_LENGTH")
+ROOM_CONF_OPTIONAL_KEYS = ("ROOM_ROLE", "SCAN_PROFILE", "DOC_LENGTH", "DOMAIN_PACK")
 
 
 def room_conf_text(**overrides) -> str:
@@ -181,6 +181,20 @@ def browse_in_finder():
     return _browse_in_finder
 
 
+@pytest.fixture(scope="session")
+def xs_room_readonly(tmp_path_factory):
+    """Session-scoped read-only XS fixture room, built once per pytest session.
+
+    Use this directly for read-only tests (QA runs, scoring, manifest reads);
+    mutating tests use `xs_room`, which fast-copies from this template rather
+    than rebuilding all 40 documents, index, flagged tree, and subset from
+    scratch on every test.
+    """
+    return build_fixture_room(tmp_path_factory.mktemp("xs-room-ro") / "room")
+
+
 @pytest.fixture
-def xs_room(build_xs_room, tmp_path):
-    return build_xs_room(tmp_path / "room")
+def xs_room(xs_room_readonly, tmp_path):
+    dest = tmp_path / "room"
+    shutil.copytree(xs_room_readonly, dest)
+    return dest

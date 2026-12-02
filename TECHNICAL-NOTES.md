@@ -25,16 +25,26 @@ nothing of ours. Each release is tagged `synth-vdr--v<version>` (`make tag` make
 the tag), and the package is installed from GitHub at the tag matching the plugin version
 `claude plugin list` reports. Not every release before 0.19.0 was tagged.
 
-**Editable, always.** Only the Python package goes into the wheel. The domain pack is read
-from the repository folder the package sits in (`DEFAULT_DOMAIN_ROOT` in
-`synthvdr/domain.py` is `<package>/../domain/ma`). A plain `pip install
-"git+https://…@<tag>"` therefore imports cleanly, answers every `--help`, and then fails on
-the first skill with `domain pack file missing: …/site-packages/domain/ma/sections.yaml`.
-`pip install -e "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v<version>#egg=synthvdr"`
-clones the whole repository into the environment's `src/synthvdr` and installs from there,
-so the domain pack is where the package expects it. Running the same command with a newer tag
-moves that clone forward in place. For DOCX renders, add the extra from the same clone:
-`pip install -e "$VIRTUAL_ENV/src/synthvdr[docx]"`.
+**Wheel packaging and console scripts.** As of 0.25.0, the wheel ships the default `domain/ma/`
+pack and `schemas/*.schema.json` inside `synthvdr/` (resolved automatically via
+`importlib.resources`, while editable checkouts and `tools/build-claude-skills.sh` bundles keep
+reading the sibling `domain/` and `schemas/` directories). A plain
+`pip install "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v<version>"` works out of
+the box without `-e`, and installs both `synthvdr` and `synthvdr-qa` console scripts alongside
+`python3 -m synthvdr` and `python3 -m synthvdr.qa`. For DOCX renders, add the extra:
+`pip install "synthvdr[docx] @ git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v<version>"`.
+
+**Runtime plugin-vs-package version guard.** `synthvdr` and `synthvdr.qa` check version parity
+on startup against `CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json` (when set by Claude Code),
+`SYNTHVDR_EXPECTED_VERSION` (when set), and the sibling `.claude-plugin/plugin.json` in an
+editable checkout — refusing loudly (exit `2`) on mismatch instead of failing partway through a
+build. Run `synthvdr version-check` to test parity explicitly.
+
+**Pluggable domain packs.** A room can set `DOMAIN_PACK` in `room.conf` to either a bundled
+pack name (default `"ma"`) or a filesystem path to a custom domain-pack directory. Domain packs
+declare per-section `finding_prefix` values and optional `classifier_teams` / `teams_as_of`
+metadata in `sections.yaml`, so custom domains run across QA, `answerkey`, and workflow
+subcommands without modifying `synthvdr/`.
 
 **A current pip.** The Python 3.9 that ships with macOS brings pip 21.2, which cannot do an
 editable install of a project with no `setup.py` and fails with a `setup.py develop` error
@@ -197,7 +207,8 @@ inside the room, or the flagged tree lacks a document it needs.
 
 ## 3. File formats
 
-Three JSON Schemas ship under `schemas/`:
+Four JSON Schemas ship under `schemas/` (and inside the installed wheel), all enforced at load
+time by `synthvdr/jsonschema.py`:
 
 - **`schemas/findings.schema.json`** — the answer-key findings document
   (`_key/findings.yaml`).
@@ -210,6 +221,11 @@ Three JSON Schemas ship under `schemas/`:
   `high`, `medium` or `low`**, and nothing else. Of the four finding fields only `summary`
   is optional; `title`, `severity` and `documents` are all required, and no additional
   properties are accepted at either level.
+- **`schemas/classification-output.schema.json`** — the wrapped JSON shape for
+  `synthvdr score-classification` (`tool`, optional `room_hash`, and non-empty
+  `classifications` records; per-record extra fields are allowed so classifier manifests load
+  cleanly). Bare JSONL manifests are also accepted and verify provenance whenever records carry
+  a consistent `room_hash`.
 
 A lenient markdown fallback is also accepted — one `##`/`###`/`####` heading per finding —
 but **a tool that genuinely found nothing must say so with the JSON format's explicit empty

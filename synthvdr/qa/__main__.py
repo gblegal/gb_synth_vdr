@@ -18,6 +18,7 @@ from pathlib import Path
 
 from ..roomconf import RoomConfError, load_room_conf
 from ..schema import FindingSet, SchemaError, load_distractors, load_findings
+from ..version_guard import VersionMismatchError, check_plugin_version
 from . import ALL_GATES
 from .runner import GateContext, run_gates
 
@@ -34,6 +35,11 @@ def main(argv=None) -> int:
         "findings, and an unbuilt eval answer key; never combine with --strict",
     )
     args = parser.parse_args(argv)
+    try:
+        check_plugin_version()
+    except VersionMismatchError as exc:
+        print(f"synthvdr.qa: {exc}", file=sys.stderr)
+        return 2
     if args.strict and args.mid_build:
         print(
             "synthvdr.qa: --strict and --mid-build cannot be combined — --strict is the "

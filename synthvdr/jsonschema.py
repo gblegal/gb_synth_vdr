@@ -16,17 +16,43 @@ This module implements the exact Draft-07 keywords the four schemas use:
 from __future__ import annotations
 
 import functools
+import importlib.resources
 import json
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
-DEFAULT_SCHEMAS_ROOT = Path(__file__).resolve().parent.parent / "schemas"
+
+def resolve_schemas_root() -> Path:
+    """Locate the directory containing `*.schema.json`.
+
+    Checks the repository checkout sibling (`<repo>/schemas`) first so
+    editable installs and `tools/build-claude-skills.sh` bundles read it
+    directly, then falls back to the wheel's bundled copy via
+    `importlib.resources.files("synthvdr") / "_bundled_schemas"`.
+    """
+    checkout = Path(__file__).resolve().parent.parent / "schemas"
+    if checkout.is_dir():
+        return checkout
+    bundled = importlib.resources.files("synthvdr").joinpath("_bundled_schemas")
+    candidate = Path(str(bundled))
+    if candidate.is_dir():
+        return candidate
+    return checkout
+
+
+DEFAULT_SCHEMAS_ROOT = resolve_schemas_root()
 
 
 @functools.lru_cache(maxsize=16)
-def load_schema(schema_name: str, schemas_root: Path = DEFAULT_SCHEMAS_ROOT) -> dict:
-    """Load and cache a JSON schema from `schemas_root`."""
-    path = Path(schemas_root) / schema_name
+def load_schema(schema_name: str, schemas_root: Optional[Path] = None) -> dict:
+    """Load and cache a JSON schema from `schemas_root` (or bundled wheel data)."""
+    root = schemas_root if schemas_root is not None else resolve_schemas_root()
+    path = Path(root) / schema_name
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    if schemas_root is None:
+        resource = importlib.resources.files("synthvdr").joinpath("_bundled_schemas", schema_name)
+        return json.loads(resource.read_text(encoding="utf-8"))
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -103,7 +129,7 @@ def validate_against_schema(
     instance: Any,
     schema_name: str,
     *,
-    schemas_root: Path = DEFAULT_SCHEMAS_ROOT,
+    schemas_root: Optional[Path] = None,
 ) -> List[str]:
     """Validate `instance` against `schemas_root / schema_name`.
 

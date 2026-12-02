@@ -1,0 +1,4 @@
+include LICENSE README.md
+recursive-include domain *.yaml
+recursive-include schemas *.json
+include synthvdr/render/pdf.mjs
