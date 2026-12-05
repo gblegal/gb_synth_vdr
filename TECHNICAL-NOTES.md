@@ -594,7 +594,10 @@ end-to-end run: a document heading containing "draft SPA", the standard M&A shor
 Share Purchase Agreement, was read as the Italian "S.p.A." corporate suffix. It was fixed by
 matching that one suffix in its exact canonical case only — which carries its own cost: the
 list holds `SpA` undotted, so the dotted **`S.p.A.`**, which is how an Italian company most
-often writes it, matches nothing and passes gate 14 unflagged. `synthvdr.names.ENTITY_SUFFIXES`
+often writes it, matches nothing and passes gate 14 unflagged. (The dotted `L.P.` added in
+0.25.1 does match: the pattern now closes on "no word character next" rather than a word
+boundary, which a final full stop never has. `S.p.A.` could be added the same way.)
+`synthvdr.names.ENTITY_SUFFIXES`
 still carries a small, closed list of corporate-suffix tokens, and any future addition to it
 should be checked against the same question before being matched case-insensitively. Treat a
 clean check as lowered risk, never as a guarantee.
@@ -679,6 +682,22 @@ other two pass unreported: bold sharing fewer than three words with the finding'
 substance (a spotlight on a bare "**45 days**" or "**£0.25m**", roughly a third of what the
 fix removed), and a wholly bold line of figures, which reads as a subtotal (Frithcombe's
 bolded "Other income — insurance recovery on the 2025 recall", and its 1.6, among them).
+
+**Two shapes of bold that are structure, added in 0.25.1 from Project Halyard.** A bold party
+name ending in a partnership suffix ("**Fallowmere Capital Fund III LP**") is a party label,
+as a company name ending "Limited" always was; `LP`, `L.P.` and `SCSp` are now in
+`ENTITY_SUFFIXES`, which also lets gate 14 see an unchecked fund name for the first time. And
+a run of wholly bold lines of one shape — the same item marker, closing on the same
+punctuation, at least three, with no plain line of that shape anywhere in the document — is
+a form's questions, not emphasis: Halyard's ICO breach report bolds all its questions, and
+the one sharing three words with a finding was flagged. Measured on every room with an answer
+key (ll_vdr_05 to ll_vdr_10, and Frithcombe before its fix), the two changes take Halyard's
+five flags to none and move no other flag: the pre-fix Frithcombe still shows all 123. The
+run rule excuses lines in seven documents across those rooms: six set out questions and
+answer them in turn (replies to enquiries, a consultation FAQ, a transfer assessment, the ICO
+form), and one is a ROPA log whose every "Total for the year" line is bold. What it gives
+up: three or more bold sentences that are the only lines of their shape in a document, as in
+a note whose prose is all tables and bullets but for three bold conclusions, pass unreported.
 
 **A pointer's direction is only as good as the documents' header dates.** `document_date`
 takes a "Dated"/"Date:" line or the first full date in a document's first 25 lines, and a
