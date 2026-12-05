@@ -747,6 +747,26 @@ async function setHtmlReady(page, html, waitForPaint = false) {
   }
 }
 
+// One screenshot capture at a time, across every worker in the pool.
+//
+// Two pages of one browser taking `captureBeyondViewport` screenshots at the
+// same moment corrupt each other's capture. Measured on Project Halyard at
+// `--jobs 4` (0.22.0 to 0.25.1): in 1 to 3 of its 31 scans, a different set
+// on every run, one page came back as its own top-left block (~757x469px)
+// tiled over the whole page, and the rest of that page's text was lost, so
+// the PDF tree's content_hash no longer reproduced. The `office` profile lost
+// 5 to 7 of the 31 per run. Padding the document so the last page's clip
+// stays inside it did not help; serialising the capture did, on every run. The born-digital `page.pdf()` path never takes a
+// screenshot, never differed, and stays fully parallel. Serialising costs
+// nothing: concurrent captures were contending anyway, and the 31 scans
+// render in about 21s under this lock against about 47s without it.
+let captureQueue = Promise.resolve();
+function withCaptureLock(task) {
+  const run = captureQueue.then(task);
+  captureQueue = run.catch(() => {});
+  return run;
+}
+
 async function renderScannedDocument(browser, html, slotId, outPath, profileName) {
   const profile = SCAN_PROFILES[profileName];
   // An image-only PDF: lay the document out at A4, screenshot it one page at
@@ -760,43 +780,45 @@ async function renderScannedDocument(browser, html, slotId, outPath, profileName
   // the page rather than by the document (so it stops growing with length),
   // aligns each image with the page box it sits in, and gives every page its
   // own angle below.
-  const page = await browser.newPage();
   let cuts;
   const shots = [];
-  try {
-    await page.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
-    await setHtmlReady(page, html, true);
+  await withCaptureLock(async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setViewport({ width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX });
+      await setHtmlReady(page, html, true);
 
-    const contentHeight = await page.evaluate(
-      () => document.documentElement.scrollHeight
-    );
-    // Line-aligned cuts, not a fixed grid — see pageCutsFrom. The page count
-    // now falls OUT of the cuts rather than being computed by division: a page
-    // that ends early to avoid slicing a line makes the two disagree, and the
-    // division was the thing that cut through glyphs.
-    cuts = pageCutsFrom(await lineBoxesFor(page), contentHeight, PAGE_HEIGHT_PX);
+      const contentHeight = await page.evaluate(
+        () => document.documentElement.scrollHeight
+      );
+      // Line-aligned cuts, not a fixed grid — see pageCutsFrom. The page count
+      // now falls OUT of the cuts rather than being computed by division: a page
+      // that ends early to avoid slicing a line makes the two disagree, and the
+      // division was the thing that cut through glyphs.
+      cuts = pageCutsFrom(await lineBoxesFor(page), contentHeight, PAGE_HEIGHT_PX);
 
-    for (let i = 0; i < cuts.length; i += 1) {
-      const [top, bottom] = cuts[i];
-      const clipHeight = bottom - top;
-      const shotOptions = {
-        encoding: "base64",
-        captureBeyondViewport: true,
-        type: profile.degrade ? "jpeg" : "png",
-        clip: { x: 0, y: top, width: PAGE_WIDTH_PX, height: clipHeight },
-      };
-      if (profile.degrade) {
-        // JPEG is the honest source of scanner artefacts: real scanners emit it,
-        // and its ringing around glyph edges is exactly what an OCR engine has
-        // to cope with. `quality` is meaningless for PNG and puppeteer rejects
-        // it, so it is set only on the degrading path.
-        shotOptions.quality = degradationFor(slotId, i + 1).quality;
+      for (let i = 0; i < cuts.length; i += 1) {
+        const [top, bottom] = cuts[i];
+        const clipHeight = bottom - top;
+        const shotOptions = {
+          encoding: "base64",
+          captureBeyondViewport: true,
+          type: profile.degrade ? "jpeg" : "png",
+          clip: { x: 0, y: top, width: PAGE_WIDTH_PX, height: clipHeight },
+        };
+        if (profile.degrade) {
+          // JPEG is the honest source of scanner artefacts: real scanners emit it,
+          // and its ringing around glyph edges is exactly what an OCR engine has
+          // to cope with. `quality` is meaningless for PNG and puppeteer rejects
+          // it, so it is set only on the degrading path.
+          shotOptions.quality = degradationFor(slotId, i + 1).quality;
+        }
+        shots.push([await page.screenshot(shotOptions), clipHeight]);
       }
-      shots.push([await page.screenshot(shotOptions), clipHeight]);
+    } finally {
+      await page.close();
     }
-  } finally {
-    await page.close();
-  }
+  });
 
   // Each page carries its OWN skew, from its own 1-based page number —
   // rotationFor's (slot, page) signature was always built for this, and a
@@ -823,39 +845,41 @@ async function renderScannedDocument(browser, html, slotId, outPath, profileName
     // Flatten each degraded page (filter + rotation + SVG grain) into a plain
     // JPEG so Chrome embeds it directly as /DCTDecode without lossless Flate +
     // alpha-mask blow-up (known issue #1).
-    const compositor = await browser.newPage();
     const flatPages = [];
-    try {
-      await compositor.setViewport({
-        width: PAGE_WIDTH_PX,
-        height: PAGE_HEIGHT_PX,
-        deviceScaleFactor: OFFICE_COMPOSITE_SCALE,
-      });
-      for (let i = 0; i < shots.length; i += 1) {
-        const [shot, clipHeight] = shots[i];
-        const degraded = applyScanProfile(shot, slotId, i + 1, profile, clipHeight);
-        await setHtmlReady(
-          compositor,
-          `<!doctype html><html><body style="margin:0;background:#fff">${degraded}</body></html>`,
-          true
-        );
-        const flatJpg = await compositor.screenshot({
-          encoding: "base64",
-          type: "jpeg",
-          quality: OFFICE_EMBED_QUALITY,
-          clip: { x: 0, y: 0, width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX },
+    await withCaptureLock(async () => {
+      const compositor = await browser.newPage();
+      try {
+        await compositor.setViewport({
+          width: PAGE_WIDTH_PX,
+          height: PAGE_HEIGHT_PX,
+          deviceScaleFactor: OFFICE_COMPOSITE_SCALE,
         });
-        flatPages.push(
-          `<div style="width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;` +
-            `overflow:hidden;page-break-after:always;">` +
-            `<img src="data:image/jpeg;base64,${flatJpg}" ` +
-            `style="display:block;width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;">` +
-            `</div>`
-        );
+        for (let i = 0; i < shots.length; i += 1) {
+          const [shot, clipHeight] = shots[i];
+          const degraded = applyScanProfile(shot, slotId, i + 1, profile, clipHeight);
+          await setHtmlReady(
+            compositor,
+            `<!doctype html><html><body style="margin:0;background:#fff">${degraded}</body></html>`,
+            true
+          );
+          const flatJpg = await compositor.screenshot({
+            encoding: "base64",
+            type: "jpeg",
+            quality: OFFICE_EMBED_QUALITY,
+            clip: { x: 0, y: 0, width: PAGE_WIDTH_PX, height: PAGE_HEIGHT_PX },
+          });
+          flatPages.push(
+            `<div style="width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;` +
+              `overflow:hidden;page-break-after:always;">` +
+              `<img src="data:image/jpeg;base64,${flatJpg}" ` +
+              `style="display:block;width:${PAGE_WIDTH_PX}px;height:${PAGE_HEIGHT_PX}px;">` +
+              `</div>`
+          );
+        }
+      } finally {
+        await compositor.close();
       }
-    } finally {
-      await compositor.close();
-    }
+    });
     pages = flatPages.join("");
   }
 

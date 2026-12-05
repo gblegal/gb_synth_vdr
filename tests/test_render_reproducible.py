@@ -359,7 +359,7 @@ def _chrome() -> str:
     return ""
 
 
-def _render_pdf(src: Path, out: Path) -> None:
+def _render_pdf(src: Path, out: Path, *extra: str, scans: int = 1) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available — PDF render reproducibility unverified")
@@ -368,7 +368,7 @@ def _render_pdf(src: Path, out: Path) -> None:
         pytest.skip("no local Chrome/Chromium — PDF render reproducibility unverified")
 
     proc = subprocess.run(
-        [node, str(PDF_MJS), "--src", str(src), "--out", str(out)],
+        [node, str(PDF_MJS), "--src", str(src), "--out", str(out), *extra],
         capture_output=True,
         text=True,
         env={**os.environ, "PUPPETEER_EXECUTABLE_PATH": chrome},
@@ -376,7 +376,7 @@ def _render_pdf(src: Path, out: Path) -> None:
     if proc.returncode != 0 and "puppeteer is not installed" in proc.stderr:
         pytest.skip("puppeteer not installed — PDF render reproducibility unverified")
     assert proc.returncode == 0, f"pdf.mjs failed: {proc.stderr}"
-    assert "1 rendered as scans" in proc.stdout, (
+    assert f"{scans} rendered as scans" in proc.stdout, (
         f"the scanned branch did not run, so it is untested: {proc.stdout}"
     )
 
@@ -444,3 +444,77 @@ def test_pdf_render_stamps_nothing_that_varies(two_renders):
         assert b"/Producer" not in raw, f"{path.name} still names its producer"
         assert b"/Creator" not in raw, f"{path.name} still names its creator"
         _assert_xref_is_consistent(raw)
+
+
+# --- concurrent scans: the worker pool must not change a single byte -------
+#
+# 0.22.0 gave `pdf.mjs` a pool of `--jobs` pages sharing one browser. Two pages
+# taking `captureBeyondViewport` screenshots at the same moment corrupt each
+# other's capture: a page of a scanned document came back as its own top-left
+# block (~757x469px) tiled over the whole page, and the rest of its text was
+# lost. Rendering Project Halyard at the default four workers, 1 to 3 of its
+# 31 scans came out tiled on every run, a different set each time, while
+# `--jobs 1` matched the frozen tree byte for byte
+# (docs/benchmarks/render-speed-0.21-vs-0.25/). The two-document fixture
+# above can never see it: one scan has nothing to collide with.
+#
+# The failure is a race, so the test is built to lose it on the old code: a
+# dozen six-page scans at `--jobs 8`, rendered twice, each compared with a
+# serial reference. Measured against 0.25.1, every `--jobs 8` render of this
+# fixture differed from the reference (3 of 3), one or two documents each,
+# always on their last page.
+
+_STRESS_DOCS = 12
+
+
+def _scan_stress_tree(root: Path) -> Path:
+    src = root / "data-room"
+    (src / "01_corporate").mkdir(parents=True)
+    slots = []
+    for d in range(1, _STRESS_DOCS + 1):
+        body = "\n\n".join(
+            f"Clause {n}. "
+            + " ".join(
+                f"Party {d} shall perform obligation {n}.{k} under schedule {k % 7}."
+                for k in range(10)
+            )
+            for n in range(1, 61)
+        )
+        slot = f"01_corporate/1.1.{d:02d}_deed"
+        (src / f"{slot}.md").write_text(
+            f"# Deed {d}\n\n{body}\n\nSigned for party {d}.\n", encoding="utf-8"
+        )
+        slots.append(slot)
+    key = root / "_key"
+    key.mkdir(parents=True)
+    (key / "scanned.csv").write_text("slot\n" + "\n".join(slots) + "\n", encoding="utf-8")
+    return src
+
+
+def _tree_bytes(root: Path) -> dict:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*.pdf"))
+    }
+
+
+def test_concurrent_scans_render_the_same_bytes_as_a_serial_render(tmp_path):
+    """Scans rendered by eight workers at once must be byte-identical to the
+    same scans rendered one at a time — twice over, because a race that a
+    single run happens to win proves nothing."""
+    src = _scan_stress_tree(tmp_path / "room")
+    serial = tmp_path / "pdf-serial"
+    _render_pdf(src, serial, "--jobs", "1", scans=_STRESS_DOCS)
+    reference = _tree_bytes(serial)
+    assert len(reference) == _STRESS_DOCS
+
+    for attempt in ("a", "b"):
+        pooled = tmp_path / f"pdf-jobs8-{attempt}"
+        _render_pdf(src, pooled, "--jobs", "8", scans=_STRESS_DOCS)
+        rendered = _tree_bytes(pooled)
+        assert rendered.keys() == reference.keys()
+        differing = sorted(name for name in reference if rendered[name] != reference[name])
+        assert not differing, (
+            f"--jobs 8 render {attempt} differs from the serial render in "
+            f"{len(differing)} scan(s): {differing}"
+        )

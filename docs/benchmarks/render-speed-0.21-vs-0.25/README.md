@@ -5,8 +5,9 @@ Measured 5 December 2026 on Project Halyard (`ll_vdr_10` at `v1.0.0`: 800 docume
 
 **Result: the PDF tree renders 20.2× faster (954 s → 47 s) and uses 2.6× less CPU. The DOCX tree
 is unchanged. Both trees together render 11.6× faster (993 s → 86 s).** The 0.22.0 changes did what
-they claimed. One regression came with them: at its default four workers, 0.25.0's PDF output is
-not byte-reproducible (see the last section).
+they claimed. One regression came with them: at its default four workers, 0.25.0 corrupted a page
+in some scans, so its PDF output was not byte-reproducible. 0.25.2 fixes that (see the
+last section).
 
 ## Results
 
@@ -84,17 +85,23 @@ Each ratio divides the 0.21.0 median by the 0.25.0 median.
 - **PDF, 0.21.0 and 0.25.0 `--jobs 1`:** byte-identical to each other on every run, and to the
   frozen `data-room-pdf/` (sha256 of the per-file hash list `557ff317ff81a970…`).
 - **PDF, 0.25.0 default (`--jobs 4`):** a different tree on each of 5 runs, the 4 in `runs.csv`
-  and one more checked by hand. Each run had 1 to 3 born-digital PDFs that differed from the
-  frozen tree. Across runs the affected files were `17.1.1_information-memorandum-01` (twice),
-  `1.1.1_constitutional-01`, `13.1.1_trust-deed-01` and `20.1.1_jv-agreements-01`. The text,
-  page count and object structure are the same; one decompressed raster stream (2.6 MB of RGB)
-  differs in its pixels. No scanned document was affected.
+  and one more checked by hand. Each run had 1 to 3 PDFs that differed from the frozen tree.
+  Across runs the affected files were `17.1.1_information-memorandum-01` (twice),
+  `1.1.1_constitutional-01`, `13.1.1_trust-deed-01` and `20.1.1_jv-agreements-01`.
 
-So re-rendering a frozen room with 0.25.0's default command does not reproduce the PDF
-`content_hash` recorded in its manifest. That contradicts TECHNICAL-NOTES' statement that
-"both render trees are byte-reproducible". `tests/test_render_reproducible.py` cannot catch it: its fixture is one
-one-line born-digital document and one scanned deed, so no long born-digital PDF is ever rendered.
-The cause is not yet pinned down. The split is clean, though: all 4 runs at `--jobs 1` were
-identical (warm-up included) and all 5 at `--jobs 4` differed, which points at concurrent pages
-in one browser. Until this is fixed, `--jobs 1` reproduces the tree exactly and still renders 11×
-faster than 0.21.0.
+**Correction, 5 December 2026.** The first version of this section said those files were
+born-digital and that no scan was affected. That was wrong: all four are scans listed in
+`_key/scanned.csv`. The overlap check that said otherwise compared against slot names still
+carrying the file's Windows line endings (`\r`), so it matched nothing.
+
+The difference is not pixel noise. In each affected scan one page, often but not always the last,
+came back with its own top-left block (about 757×469 px) tiled across and down the whole page.
+Everything else on that page was lost: on page 6 of `4.1.3_facilities-03`, clauses 12.1 to the
+start of Schedule 1 were replaced by three copies of the page's first paragraphs. A planted
+finding on such a page cannot be read from the scan at all.
+The cause is two pages in one browser taking `captureBeyondViewport` screenshots at once; the
+`office` profile was hit harder (5 to 7 of the 31 scans per run). **0.25.2 fixes it** by taking one
+screenshot capture at a time across the pool, while born-digital PDFs stay parallel. With the fix,
+two full Halyard renders at the default four workers matched the frozen tree byte for byte, in
+45 s, and `tests/test_render_reproducible.py` now has a stress test that failed 3 of 3 times on
+0.25.1. Halyard's own frozen tree matches the serial render, so the published room is clean.

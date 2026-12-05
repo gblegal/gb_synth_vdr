@@ -98,7 +98,7 @@ claude plugin install synth-vdr@synth-vdr
 claude plugin list
 ```
 
-The last command shows the version you now have (for example `0.25.1`).
+The last command shows the version you now have (for example `0.25.2`).
 
 **2. Install the Python package at the same version.** Every release is tagged
 `synth-vdr--v<version>`. Give the package an environment of its own:
@@ -107,7 +107,7 @@ The last command shows the version you now have (for example `0.25.1`).
 python3 -m venv ~/.venvs/synth-vdr
 source ~/.venvs/synth-vdr/bin/activate
 python -m pip install --upgrade pip
-pip install "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v0.25.1"
+pip install "git+https://github.com/gblegal/gb_synth_vdr@synth-vdr--v0.25.2"
 synthvdr version-check
 ```
 
