@@ -461,6 +461,18 @@ accepts `--scanned-csv` for non-default `KEY_ROOT` layouts, and supports `--reus
 `office` pass copies already-rendered born-digital PDFs rather than re-rendering them. The second
 tree remains opt-in so rooms that never run an OCR comparison do not carry a duplicate PDF tree.
 
+**The pool shares one browser, so screenshots take turns (0.25.2).** From 0.22.0 to 0.25.1, two
+workers capturing scanned pages at once corrupted each other's screenshot: a page came back as its
+own top-left block (~757×469px) tiled over the whole page, and the rest of that page's text was
+lost. On Project Halyard at the default four workers, 1 to 3 of the 31 scans were hit on every run,
+a different set each time; under `office`, 5 to 7. `withCaptureLock` in `pdf.mjs` now runs every
+screenshot capture (the scan capture and the `office` compositor) one at a time across the pool,
+while born-digital `page.pdf()` calls, which never differed, stay parallel. It costs nothing: two
+full Halyard renders at `--jobs 4` matched the frozen tree byte for byte in 45s, against 47s
+before. `test_concurrent_scans_render_the_same_bytes_as_a_serial_render` renders twelve six-page
+scans at `--jobs 8` twice against a serial render; it failed 3 of 3 times on 0.25.1. Measurement
+and correction history: `docs/benchmarks/render-speed-0.21-vs-0.25/`.
+
 That output directory name — `<blind-tree>-pdf-scanned/` (e.g. `data-room-pdf-scanned/`) —
 is not a free choice: it is the one name `gate_16_render_parity` (`synthvdr/qa/renders.py`)
 recognises, alongside `<blind-tree>-pdf/`. The gate checks whichever render trees it finds on
@@ -526,7 +538,8 @@ core build time, so a missing `python-docx` or missing Node/Chrome never blocks 
 or QA-checking a room.
 
 **Both render trees are byte-reproducible: the same source tree rendered twice produces
-identical bytes, so a rendered tree can carry a meaningful `content_hash`.** That is not free,
+identical bytes, so a rendered tree can carry a meaningful `content_hash`.** (For the PDF tree at any `--jobs`
+setting, that holds from 0.25.2; see the pool paragraph above.) That is not free,
 because `compute_content_hash` (§ the manifest) hashes raw file BYTES, and both renderers
 stamped something into their output that moved between runs. Chrome writes `/CreationDate` and
 `/ModDate` to the second, plus `/Producer` (the Skia build) and `/Creator` (the user-agent,
