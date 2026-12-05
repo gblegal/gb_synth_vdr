@@ -249,6 +249,54 @@ def test_entity_tokens_still_detects_the_real_suffix_in_its_canonical_case():
 
 
 # ---------------------------------------------------------------------------
+# 0.25.1 — a fund is a limited partnership, and until "LP" was a suffix an
+# unchecked fund name ("Fallowmere Capital Fund III LP", Project Halyard's
+# investor) was invisible to gate 14. "L.P." ends on a full stop, so `_ENTITY`
+# now closes on "no word character next" rather than on a word boundary.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, name",
+    [
+        ("Fallowmere Capital Fund III LP invests.", "Fallowmere Capital Fund III LP"),
+        ("SIGNED by FALLOWMERE CAPITAL FUND III LP", "FALLOWMERE CAPITAL FUND III LP"),
+        ("Kessler Growth Fund XIII L.P. invests.", "Kessler Growth Fund XIII L.P."),
+        ("Kessler Growth Fund XIII L.P.", "Kessler Growth Fund XIII L.P."),
+        ("Kessler Europe Fund SCSp invests.", "Kessler Europe Fund SCSp"),
+    ],
+)
+def test_entity_tokens_reads_partnership_suffixes(text, name):
+    assert entity_tokens(text) == {name}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Each suffix left out, and why: kilograms, an acronym, an ordinary word.
+        "Net Weight KG",
+        "Supply Chain SCS",
+        "Kessler Europe Fund SCSP invests.",  # canonical case only, as SpA
+        "Fallowmere Capital Partners invests.",
+        # "LP" inside a longer word is no suffix.
+        "Kessler Help desk",
+        "Kessler LPs invest.",
+    ],
+)
+def test_entity_tokens_reads_no_other_partnership_shape(text):
+    assert entity_tokens(text) == set()
+
+
+def test_the_word_boundary_change_moves_no_existing_suffix():
+    # `\b` and `(?!\w)` agree after any suffix that ends on a letter.
+    assert entity_tokens("Kessler Werke GmbH, and Ashfell Ltd.") == {
+        "Kessler Werke GmbH",
+        "Ashfell Ltd",
+    }
+    assert entity_tokens("Kessler Werke GmbHs") == set()
+
+
+# ---------------------------------------------------------------------------
 # Review finding D (reopened three times) — the OPERATION was the problem,
 # not the bound on it. Three rounds tried to extract a candidate from prose
 # and then ask "is this covered?": a determiner stoplist (handled "The",

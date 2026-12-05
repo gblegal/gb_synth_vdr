@@ -327,6 +327,56 @@ class _Item(NamedTuple):
     group: tuple
     spans: List[str]
     row: Tuple[str, ...] = ()
+    shape: tuple = ()  # a text line's (marker shape, closing punctuation)
+    whole: bool = False  # the line is one bold span and nothing else
+
+
+# The fewest wholly bold lines of one shape that make a run. See `_bold_runs`.
+_RUN_MIN = 3
+
+_CLOSERS = ".?!:;,"
+
+
+def _line_shape(line: str, marker: str, offset: int) -> tuple:
+    """A text line's shape: its item marker's shape and the punctuation it
+    closes on, bold markers aside — ("", "?") for a plain question,
+    ("n.", ".") for a numbered sentence."""
+    end = line[offset:].rstrip().rstrip("*").rstrip()
+    return marker, end[-1] if end and end[-1] in _CLOSERS else ""
+
+
+def _bold_runs(items: List[_Item]) -> Set[tuple]:
+    """The shapes whose every line in the document is wholly bold, at least
+    `_RUN_MIN` of them: the questions of a form, the prompts of a
+    questionnaire. A run like that is the document's structure — a heading by
+    another name, set in bold because the form sets every question in bold —
+    and the paragraph under each is the answer.
+
+    Halyard's ICO breach report (14.4.1) bolds all 25 of its questions, and
+    the one that shared three words with DATA-2 ("Have you reported the breach
+    to any other data protection authority?") was flagged as if it were one
+    bolded sentence among plain paragraphs.
+
+    "Every", as in `_is_uniform`, and it is what keeps the tells. Frithcombe's
+    Q&A log bolded 7 of 62 responses: seven wholly bold lines closing on a
+    full stop, in a document whose other answers close on one too, so the
+    shape is not all bold and nothing is excused. One bolded evidence sentence
+    in ordinary prose is one line of a shape most of the document shares. A
+    single plain line of the same shape anywhere in the document, a question
+    in a covering email above the form, breaks the run; that errs towards the
+    warning. What it gives up: three or more bolded sentences that are the
+    ONLY lines of their shape in the document — a note whose prose is all
+    tables and bullets but for three bold conclusions. On the rooms built so
+    far it costs no flag, Frithcombe before its fix included (TECHNICAL-NOTES.md
+    §6).
+    """
+    total: Dict[tuple, int] = {}
+    whole: Dict[tuple, int] = {}
+    for item in items:
+        if item.shape:
+            total[item.shape] = total.get(item.shape, 0) + 1
+            whole[item.shape] = whole.get(item.shape, 0) + int(item.whole)
+    return {shape for shape, n in whole.items() if n >= _RUN_MIN and n == total[shape]}
 
 
 def _table_items(block: List[Tuple[int, str]], table_id: int) -> List[_Item]:
@@ -356,12 +406,14 @@ def _line_item(number: int, line: str, title_block: bool = False) -> Optional[_I
     items of the same marker shape, then plain paragraphs.
     """
     shape, offset = _marker_shape(line)
+    line_shape = _line_shape(line, shape, offset)
     matches = list(_BOLD.finditer(line))
     if not matches:
-        return _Item(number, ("item", shape) if shape else ("para",), [])
+        return _Item(number, ("item", shape) if shape else ("para",), [], shape=line_shape)
 
     first = matches[0]
-    if first.start() == offset and not line[first.end():].strip():
+    whole = first.start() == offset and not line[first.end():].strip()
+    if whole:
         # A line that is one bold span and nothing else is a heading by another
         # name — a title, a subject line, a caption — unless it is punctuated
         # like a clause. Any length with no closing punctuation at all; up to
@@ -388,7 +440,7 @@ def _line_item(number: int, line: str, title_block: bool = False) -> Optional[_I
         group = ("label", shape, key)
         matches = matches[1:]
     spans = [m.group(1) for m in matches if not _is_structure(m, line)]
-    return _Item(number, group, spans)
+    return _Item(number, group, spans, shape=line_shape, whole=whole)
 
 
 def comparable_items(text: str) -> List[_Item]:
@@ -424,7 +476,8 @@ def comparable_items(text: str) -> List[_Item]:
             items.append(item)
     if table:
         items.extend(_table_items(table, table_id))
-    return items
+    runs = _bold_runs(items)
+    return [item for item in items if item.shape not in runs]
 
 
 class BoldTell(NamedTuple):

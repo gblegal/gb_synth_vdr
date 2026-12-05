@@ -67,7 +67,35 @@ from typing import List, Set
 ENTITY_SUFFIXES = (
     "Limited", "Ltd", "PLC", "LLP", "LLC", "Inc", "Incorporated",
     "GmbH", "AG", "SAS", "SARL", "SA", "BV", "NV", "AB", "Oy", "SpA", "KK",
+    "LP", "L.P.", "SCSp",
 )
+
+# The partnership suffixes, and why only these three. A fund is a limited
+# partnership, and a fund is a party in most rooms this tool builds: Project
+# Halyard's investor is "Fallowmere Capital Fund III LP", and before "LP" was
+# here gate 14 could not see an unchecked fund name at all, and gate 20 read
+# the bold party name in an agreement's parties block as emphasis.
+#
+#   LP     English, Scottish, Delaware and Cayman limited partnerships. "lp" is
+#          no English word, and `_ENTITY` needs capitalised words in front of
+#          it, so the case-insensitive match is safe. What it can catch that is
+#          not a name is "LP" meaning a limited partner after a capitalised
+#          word ("consent of a Major LP"); that is a false positive in gate 14,
+#          the direction that gate is biased towards, and none of the ten rooms
+#          built so far writes it.
+#   L.P.   The same vehicle as US and Cayman documents spell it ("KKR North
+#          America Fund XIII L.P."). It ends on a full stop, which is why
+#          `_ENTITY` closes on "not followed by a word character" rather than
+#          on `\b`: there is no word boundary after the stop.
+#   SCSp   The Luxembourg special limited partnership, the usual vehicle for a
+#          European private equity fund. Canonical case only, like "SpA":
+#          "SCSP" in capitals is as likely to be an acronym.
+#
+# Left out, each for a collision: "KG" (kilograms, in every schedule of
+# weights: "Net Weight KG"), "SCS" (an acronym far more often than a
+# Luxembourg common limited partnership), "LLLP" (too rare to earn a place),
+# and "Partners" or "Partnership" (ordinary words, and the first is part of
+# most fund managers' names: "Fallowmere Capital Partners LLP").
 
 # "SpA" is matched in its exact canonical case ONLY — never case-insensitively
 # like every other entry above. Every other suffix's all-lower and all-upper
@@ -85,7 +113,7 @@ ENTITY_SUFFIXES = (
 # rendering "SpA" — how the Italian "società per azioni" suffix is actually
 # written — keeps real detections ("Kessler Werke SpA") while dropping the
 # false ones, without touching case-insensitivity for any other suffix.
-_CASE_SENSITIVE_SUFFIXES = ("SpA",)
+_CASE_SENSITIVE_SUFFIXES = ("SpA", "SCSp")
 
 # "Incorporated" is the same problem one register milder, and takes a milder
 # remedy. Its all-lower-case form is not a word in its own right the way "spa"
@@ -186,7 +214,7 @@ _NOT_A_SUFFIX_AFTER_ALL = (
 # one line, which is a constraint the tool should absorb.
 _ENTITY = re.compile(
     r"\b((?:[A-Z][\w&'’-]*" + _WITHIN_NAME + r"){1,4}"
-    + _SUFFIX_ALTERNATION + r")\b" + _NOT_A_SUFFIX_AFTER_ALL
+    + _SUFFIX_ALTERNATION + r")(?!\w)" + _NOT_A_SUFFIX_AFTER_ALL
 )
 
 
@@ -204,8 +232,9 @@ def entity_tokens(text: str) -> Set[str]:
     rather than asking this function to guess; it stays a plain,
     context-free matcher. The suffix is matched case-insensitively
     (Limited/limited, GmbH/GMBH all count) with two exceptions, both for
-    suffixes whose own casings collide with ordinary words: "SpA" is
-    matched only in its exact canonical case, and "Incorporated" only with
+    suffixes whose own casings collide with ordinary words or acronyms:
+    "SpA" and "SCSp" are matched only in their exact canonical case, and
+    "Incorporated" only with
     a capital I (so "INCORPORATED" still counts, "incorporated" — the
     participle — does not). See the module-level comments above
     `_CASE_SENSITIVE_SUFFIXES` and `_CAPITALISED_SUFFIXES` for why each

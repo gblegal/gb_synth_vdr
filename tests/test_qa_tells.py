@@ -157,10 +157,19 @@ def test_a_lone_labelled_line_has_nothing_to_be_uniform_with():
         "**Signed for Wexcott** under the recall indemnity with no financial cap.",
         "The customer is **Wexcott Recall Indemnity Cap Limited**, a company in England.",
         "The position at the recall date: **Recall indemnity cap:** none recorded.",
+        # Halyard's investor, bold in a parties block and an execution block as
+        # every party is: three partnership spellings of a company name.
+        "(3) **Wexcott Recall Indemnity Cap Fund LP**, a limited partnership (the **Investor**);",
+        "**Signed** for and on behalf of **Wexcott Recall Indemnity Cap Fund LP**",
+        # Mid-sentence: at the head of a parties line an "L.P." name closes on a
+        # full stop and reads as a run-in label, which hid it before 0.25.1.
+        "The investor is **Wexcott Recall Indemnity Cap Fund L.P.**, a Delaware partnership.",
+        "(3) **Wexcott Recall Indemnity Cap Fund SCSp**, a Luxembourg partnership;",
     ],
     ids=[
         "heading", "bold-only-line", "run-in-label", "quoted-defined-term", "means-defined-term",
         "bracketed-defined-term", "all-caps-party", "signature-label", "company-name", "colon-label",
+        "lp-party", "lp-signatory", "l.p.-party", "scsp-party",
     ],
 )
 def test_structure_is_never_a_tell(line):
@@ -232,6 +241,93 @@ def test_bold_on_every_row_of_a_kind_is_not_a_tell():
         rows + "| 1982 | Not traced: Wexcott recall indemnity, no financial cap | No |\n"
     )
     assert bold_lines(TABLE_HEAD + one_untraced_year_left_plain) == [4, 5]
+
+
+
+def test_a_party_name_ending_lp_is_still_a_tell_when_it_is_prose():
+    # The suffix excuses a NAME, six words at most. A bolded sentence that
+    # happens to end on one is a sentence.
+    text = clauses(
+        "9.4 **The recall indemnity has no financial cap and binds Wexcott Cap Fund LP**"
+        " as well as the Supplier."
+    )
+    assert bold_lines(text) == [7]
+
+
+# --- Whole-line bold runs: a form's questions ------------------------------
+
+
+def form(*questions, plain=()):
+    """An ICO-style breach report: each question bold on a line of its own,
+    each answer plain under it. `plain` questions are written without bold."""
+    parts = ["# Personal data breach report", "", "---", ""]
+    for question in questions:
+        parts += [f"**{question}**", "", "Answered in full.", ""]
+    for question in plain:
+        parts += [question, "", "Answered in full.", ""]
+    return "\n".join(parts)
+
+
+QUESTIONS = (
+    "When did the breach happen?",
+    "How did you find out about the breach?",
+    "Have you told the Wexcott recall indemnity insurer about the financial cap?",
+    "What have you done to contain the breach?",
+)
+
+
+def test_a_form_that_bolds_every_question_is_showing_its_questions():
+    # Halyard's 14.4.1 bolds all 25 ICO questions; one shared three words with
+    # DATA-2 and was flagged.
+    assert bold_lines(form(*QUESTIONS)) == []
+
+
+def test_numbered_questions_bold_throughout_are_a_run_too():
+    text = "\n\n".join(f"{n}. **{q}**\n\nAnswered in full." for n, q in enumerate(QUESTIONS, 1))
+    assert bold_lines(text) == []
+
+
+def test_one_bold_question_among_plain_ones_is_a_tell():
+    # A Q&A log that bolds only the buyer's question on the issue.
+    text = form(QUESTIONS[2], plain=(QUESTIONS[0], QUESTIONS[1], QUESTIONS[3]))
+    assert bold_lines(text) == [5]
+
+
+def test_one_plain_question_breaks_the_run():
+    # Every line of the shape must be bold: three bold questions and one plain
+    # one is bold on some items of a kind, which is the tell.
+    text = form(*QUESTIONS[1:], plain=(QUESTIONS[0],))
+    assert bold_lines(text) == [9]
+
+
+def test_fewer_than_three_bold_lines_are_not_a_run():
+    text = form(QUESTIONS[0], QUESTIONS[2])
+    assert bold_lines(text) == [9]
+
+
+def test_one_whole_bold_sentence_among_plain_paragraphs_is_still_a_tell():
+    text = (
+        "The Supplier supplies the Products on the terms of this Agreement.\n\n"
+        "The Supplier delivers the Products to the depots named in Schedule 2.\n\n"
+        "**The Supplier indemnifies Wexcott against all recall losses, with no financial "
+        "cap or limit.**\n\n"
+        "The Supplier invoices the Customer monthly in arrears.\n"
+    )
+    assert bold_lines(text) == [5]
+
+
+def test_several_bold_answers_among_plain_answers_are_still_tells():
+    # Frithcombe's Q&A log, as whole lines: 3 of 6 answers bold, all closing on
+    # a full stop like the plain ones, so the shape is not bold throughout.
+    answers = [
+        "**The Wexcott recall indemnity carries no financial cap.**",
+        "The recall of 9 May 2025 is closed.",
+        "**The Wexcott recall indemnity has no limit in amount.**",
+        "The depots are named in Schedule 2.",
+        "**No financial cap applies to Wexcott recall losses.**",
+        "Invoices are issued monthly in arrears.",
+    ]
+    assert bold_lines("\n\n".join(answers) + "\n") == [1, 5, 9]
 
 
 # --- Italic notes -----------------------------------------------------------
