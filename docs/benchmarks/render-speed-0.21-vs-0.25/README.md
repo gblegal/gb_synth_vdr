@@ -1,0 +1,100 @@
+# Render speed: 0.21.0 against 0.25.0
+
+Measured 5 December 2026 on Project Halyard (`ll_vdr_10` at `v1.0.0`: 800 documents, 31 listed in
+`_key/scanned.csv`), to check the speed-up 0.22.0 promised when it overhauled `pdf.mjs`.
+
+**Result: the PDF tree renders 20.2× faster (954 s → 47 s) and uses 2.6× less CPU. The DOCX tree
+is unchanged. Both trees together render 11.6× faster (993 s → 86 s).** The 0.22.0 changes did what
+they claimed. One regression came with them: at its default four workers, 0.25.0's PDF output is
+not byte-reproducible (see the last section).
+
+## Results
+
+Median of three timed runs after one untimed warm-up, range in brackets. Every run is in
+[`runs.csv`](runs.csv).
+
+| Version, tree | Workers | Wall (s) | CPU, user+sys (s) | Peak tree RSS (MB) | Files / bytes |
+|---|---|---|---|---|---|
+| 0.21.0 DOCX | 1 (no option) | 38.7 (36.7–39.1) | 38.2 (36.3–38.6) | 179 | 800 / 31,368,541 |
+| 0.25.0 DOCX | 1 (no option) | 38.5 (36.5–38.7) | 38.1 (36.2–38.3) | 182 | 800 / 31,368,541 |
+| 0.21.0 PDF | 1 (no option) | **954.0** (953.5–956.4) | 317.2 (314.8–318.0) | 825 | 800 / 81,295,521 |
+| 0.25.0 PDF | 4 (default) | **47.2** (46.8–48.0) | 120.4 (115.3–123.0) | 1,534 | 800 / 81.31–81.39 MB, varies |
+| 0.25.0 PDF | `--jobs 1` | 87.0 (83.3–93.8) | 119.4 (111.4–124.5) | 1,153 | 800 / 81,295,521 |
+
+## How the ratios are computed
+
+Each ratio divides the 0.21.0 median by the 0.25.0 median.
+
+- **PDF, each version's own command:** 954.0 ÷ 47.2 = **20.2×** on wall time. Pairing the worst
+  and best runs instead gives 19.9× (953.5 ÷ 48.0) to 20.4× (956.4 ÷ 46.8). CPU: 317.2 ÷ 120.4 = 2.6×.
+- **Where the PDF gain comes from:** at one worker 0.25.0 is still 954.0 ÷ 87.0 = **11.0×** faster.
+  That part comes from waiting for `load` instead of `networkidle0`, which imposed a 500 ms
+  network-silence wait on every document, and from reusing one page instead of opening one per
+  document. The pool of four workers adds 87.0 ÷ 47.2 = 1.84×.
+- **DOCX:** 38.7 ÷ 38.5 = 1.00×. `synthvdr/render/docx.py` is identical in both tags.
+- **Both trees:** (38.7 + 954.0) ÷ (38.5 + 47.2) = **11.6×**.
+
+## Method
+
+- **Input:** a copy of the frozen room, with `data-room/` and `_key/scanned.csv` hash-checked
+  against `v1.0.0`. Both versions read the same frozen `scanned.csv`; `write-scanned` was not run
+  or timed.
+- **Code:** each tag in its own detached git worktree, with its own uv venv (Python 3.12.2,
+  python-docx 1.2.0, lxml 6.2.1, PyYAML 6.0.4, `pip install -e ".[docx]"`). Both used Node 24.16.0
+  and puppeteer 25.18.1 from `~/node_modules`.
+- **Chrome:** neither tag sets an executable path, and puppeteer 25.18.1's own Chrome 157 was not
+  installed. Both therefore ran the installed Google Chrome 158.0.8127.108 via
+  `PUPPETEER_EXECUTABLE_PATH`.
+- **Machine:** Mac mini (Intel i7-8700B, 6 cores / 12 threads, 32 GB). The scratch folder was
+  named `*.noindex` so Spotlight stayed out of it.
+- **Timing:** `/usr/bin/time -l` gave wall time, user+sys and the largest single process's RSS.
+  Its CPU figure includes Chrome's helper processes: a process-tree sampler's lower bound
+  (`harness/sampler.py`) sat below it on every run. Peak tree RSS is that sampler's peak sum of
+  RSS over node, Chrome and its helpers, polled every 0.25 s.
+- **Order:** the versions ran interleaved (`harness/all.sh`, timestamps and load in
+  [`sequence.log`](sequence.log)), and each output tree was deleted before its run.
+- **Commands,** run from the room copy:
+
+  ```bash
+  # 0.21.0 DOCX (the snippet its /vdr-package skill gives)
+  python -c "from pathlib import Path; from synthvdr.render.docx import render_tree_docx; print(render_tree_docx(Path('data-room'), Path('data-room-docx')))"
+  # 0.25.0 DOCX
+  python -m synthvdr render-docx --room .
+  # PDF, both versions (0.25.0 also with --jobs 1)
+  node <worktree>/synthvdr/render/pdf.mjs --src data-room --out data-room-pdf --scan-profile none
+  ```
+
+  The scripts in [`harness/`](harness/) hard-code the scratch path they ran from.
+
+## What is not like for like
+
+- **Workers:** 0.21.0 has no worker option and always renders serially. 0.25.0 defaults to
+  `min(4, cpus)`, which is 4 here. The `--jobs 1` row is the same-worker comparison.
+- **Office scan profile not tested:** Halyard sets no `SCAN_PROFILE`, so only the pristine scan
+  path ran. 0.22.0's fix for the 16× `office` scan bloat is not covered by this measurement.
+- **Machine not idle:** a VM this benchmark did not start used about 80% of one core throughout,
+  and a desktop Chrome was open. Load average was 3–7 on 12 threads. The spread between runs is
+  small (±0.2% for 0.21.0 PDF), and interleaving spreads any drift across both versions.
+- **Memory:** 0.25.0 holds more memory at once (1.5 GB against 0.8 GB at four workers), because
+  four documents are in flight.
+
+## Output, and the reproducibility regression
+
+- **DOCX:** byte-identical across versions and runs, and identical to the frozen room.
+- **PDF, 0.21.0 and 0.25.0 `--jobs 1`:** byte-identical to each other on every run, and to the
+  frozen `data-room-pdf/` (sha256 of the per-file hash list `557ff317ff81a970…`).
+- **PDF, 0.25.0 default (`--jobs 4`):** a different tree on each of 5 runs, the 4 in `runs.csv`
+  and one more checked by hand. Each run had 1 to 3 born-digital PDFs that differed from the
+  frozen tree. Across runs the affected files were `17.1.1_information-memorandum-01` (twice),
+  `1.1.1_constitutional-01`, `13.1.1_trust-deed-01` and `20.1.1_jv-agreements-01`. The text,
+  page count and object structure are the same; one decompressed raster stream (2.6 MB of RGB)
+  differs in its pixels. No scanned document was affected.
+
+So re-rendering a frozen room with 0.25.0's default command does not reproduce the PDF
+`content_hash` recorded in its manifest. That contradicts TECHNICAL-NOTES' statement that
+"both render trees are byte-reproducible". `tests/test_render_reproducible.py` cannot catch it: its fixture is one
+one-line born-digital document and one scanned deed, so no long born-digital PDF is ever rendered.
+The cause is not yet pinned down. The split is clean, though: all 4 runs at `--jobs 1` were
+identical (warm-up included) and all 5 at `--jobs 4` differed, which points at concurrent pages
+in one browser. Until this is fixed, `--jobs 1` reproduces the tree exactly and still renders 11×
+faster than 0.21.0.
