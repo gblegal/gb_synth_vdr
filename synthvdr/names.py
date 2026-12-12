@@ -83,8 +83,8 @@ ENTITY_SUFFIXES = (
 #          word ("consent of a Major LP"); that is a false positive in gate 14,
 #          the direction that gate is biased towards, and none of the ten rooms
 #          built so far writes it.
-#   L.P.   The same vehicle as US and Cayman documents spell it ("KKR North
-#          America Fund XIII L.P."). It ends on a full stop, which is why
+#   L.P.   The same vehicle as US and Cayman documents spell it ("Tarnbrook
+#          North America Fund IX L.P."). It ends on a full stop, which is why
 #          `_ENTITY` closes on "not followed by a word character" rather than
 #          on `\b`: there is no word boundary after the stop.
 #   SCSp   The Luxembourg special limited partnership, the usual vehicle for a
