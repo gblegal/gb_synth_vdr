@@ -2805,3 +2805,39 @@ def test_version_check_surface_includes_the_legora_pack():
     script = _read(ROOT / "tools" / "version-check.sh")
     surface = re.search(r"^SURFACE=\((.*?)^\)", script, re.DOTALL | re.MULTILINE).group(1)
     assert "legora" in surface.split()
+
+
+def test_build_skill_records_audit_verdicts_only_through_a_yaml_file(tmp_path):
+    """The auditor's note is model-written text taken from the room's documents. /vdr-build
+    once told the model to paste it into `record-audit --note "..."`, where quotes, `$(...)`,
+    backticks or a newline could break the command or run something. The skill's one
+    documented route is now: write a verdict file with the Write tool, then
+    `record-audit --from-yaml <path>`. This checks the skill says so, that its example file is
+    one the real loader accepts, and that nothing in the repo still teaches the old form.
+    """
+    from synthvdr.workflow import load_audit_verdicts
+
+    skill = ROOT / "skills" / "vdr-build" / "SKILL.md"
+    body = _read(skill)
+    assert "--from-yaml _key/audit/verdicts-" in body
+    assert "Write tool" in body
+    assert "--note " not in body and '--note "' not in body
+
+    for fence in re.findall(r"```bash\n(.*?)\n```", body, re.DOTALL):
+        if "record-audit" in fence:
+            flags = set(re.findall(r"--[a-z-]+", fence))
+            assert flags <= {"--room", "--from-yaml"}, f"record-audit fence passes {flags}"
+
+    example = find_example_by_top_level_key(yaml_examples(skill), "verdicts", skill)
+    path = tmp_path / "verdicts.yaml"
+    path.write_text(example, encoding="utf-8")
+    rows = load_audit_verdicts(path)
+    assert rows and all(isinstance(note, str) and note for _, _, note in rows)
+
+    old_form = re.compile(r"record-audit[^\n`]*(\\\n[^\n`]*)*--(note|id|verdict)\b")
+    taught = []
+    for pattern in ("skills/**/*.md", "agents/*.md", "docs/**/*.md", "legora/**/*.md", "*.md"):
+        for doc in ROOT.glob(pattern):
+            if old_form.search(_read(doc)):
+                taught.append(str(doc.relative_to(ROOT)))
+    assert not taught, f"still shows record-audit with an inline note: {taught}"

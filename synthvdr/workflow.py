@@ -570,6 +570,65 @@ def consolidate_wave(
     )
 
 
+AUDIT_VERDICT_VALUES = {"reachable": True, "not-reachable": False, "not reachable": False}
+AUDIT_VERDICT_FIELDS = ("id", "verdict", "note")
+
+
+def load_audit_verdicts(path: Path) -> List[Tuple[str, bool, str]]:
+    """Read and validate a vdr-auditor verdict file for `record-audit --from-yaml`.
+
+    The note is model-written text derived from the room's documents, so it
+    travels in a file and never on a command line. The file must be exactly::
+
+        verdicts:
+          - id: ENV-1
+            verdict: reachable        # or not-reachable
+            note: "Reachable from 11.3.4 + 2.6.2 without the key."
+
+    Parsed with `yaml.safe_load` (no Python tags), and strict: unknown keys,
+    YAML booleans or other unrecognised verdicts, non-string or blank ids and
+    notes, and a finding listed twice are all refused, so a malformed file can
+    never half-record. The note is returned verbatim.
+    """
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise WorkflowError(f"{path}: not valid YAML ({exc})") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("verdicts"), list):
+        raise WorkflowError(f"{path}: expected a mapping with a 'verdicts' list")
+    extra = sorted(str(k) for k in doc if k != "verdicts")
+    if extra:
+        raise WorkflowError(f"{path}: unknown top-level key(s) {extra}")
+    rows = doc["verdicts"]
+    if not rows:
+        raise WorkflowError(f"{path}: no verdicts listed")
+    allowed = ", ".join(sorted(AUDIT_VERDICT_VALUES))
+    verdicts: List[Tuple[str, bool, str]] = []
+    seen: Set[str] = set()
+    for index, row in enumerate(rows, start=1):
+        where = f"{path}: verdict {index}"
+        if not isinstance(row, dict):
+            raise WorkflowError(f"{where} must be a mapping with id, verdict and note")
+        unknown = sorted(str(k) for k in row if k not in AUDIT_VERDICT_FIELDS)
+        if unknown:
+            raise WorkflowError(f"{where}: unknown field(s) {unknown}; only id, verdict and note")
+        missing = [k for k in AUDIT_VERDICT_FIELDS if k not in row]
+        if missing:
+            raise WorkflowError(f"{where}: missing field(s) {missing}")
+        fid, verdict, note = row["id"], row["verdict"], row["note"]
+        if not isinstance(fid, str) or not fid.strip():
+            raise WorkflowError(f"{where}: id must be a non-empty string")
+        if not isinstance(verdict, str) or verdict.strip().lower() not in AUDIT_VERDICT_VALUES:
+            raise WorkflowError(f"{where} ({fid}): verdict must be one of {allowed}, got {verdict!r}")
+        if not isinstance(note, str) or not note.strip():
+            raise WorkflowError(f"{where} ({fid}): note must be a non-empty string")
+        if fid in seen:
+            raise WorkflowError(f"{where}: {fid} is listed more than once")
+        seen.add(fid)
+        verdicts.append((fid, AUDIT_VERDICT_VALUES[verdict.strip().lower()], note))
+    return verdicts
+
+
 def record_audit_verdicts(
     room: Path,
     conf: RoomConf,

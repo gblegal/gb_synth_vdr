@@ -245,17 +245,36 @@ Once `wave-select` reports no remaining slots, run the blind discoverability aud
    of issue to look for, stripped of verbatim clause numbers or exact unique strings copied from
    the authored document during Step 4 refinement). Never hand over `source`, `corroboration`,
    `location`, `_key/findings.yaml`, or `FLAGGED_TREE`.
-3. **Record verdicts and regenerate `_key/findings.md`:**
+3. **Record verdicts and regenerate `_key/findings.md`.** This is the only way to record a
+   verdict. The auditor's note is text it wrote from the room's documents, so it must never
+   pass through a shell command line, where quotes, `$(...)`, backticks or a newline could break
+   the command or run something. For each auditor batch, first write its verdicts with the
+   **Write tool** (never `echo`, `printf`, a heredoc or any other shell command) to
+   `_key/audit/verdicts-<batch>.yaml`, copying each `id`, verdict and note exactly as the
+   auditor returned them. Put every note in a `|-` block, indented under it, so quotes and other
+   characters in it need no escaping:
 
-```bash
-python3 -m synthvdr record-audit --room . \
-  --id ENV-1 --verdict reachable \
-  --note "Reachable from 11.3.4 + 2.6.2 without the key."
+```yaml
+verdicts:
+  - id: ENV-1
+    verdict: reachable          # or not-reachable
+    note: |-
+      Reachable from 11.3.4 + 2.6.2 without the key.
 ```
 
-Or record a batch from a YAML list (`--from-yaml verdicts.yaml`). `record-audit` writes
-`discoverable_from_blind` and `audit_note` into `_key/findings.yaml`, validates the registry,
-and regenerates `_key/findings.md`.
+   Then record the file, with nothing but its path on the command line:
+
+```bash
+python3 -m synthvdr record-audit --room . --from-yaml _key/audit/verdicts-<batch>.yaml
+```
+
+   `record-audit` reads the file with a safe YAML loader and refuses it whole, recording nothing,
+   if a field is missing or unknown, a verdict is not `reachable` or `not-reachable`, a note is
+   blank, or a finding is listed twice. It writes `discoverable_from_blind` and `audit_note`
+   into `_key/findings.yaml`, validates the registry, and regenerates `_key/findings.md`. Keep
+   the verdict files: they are the audit's record, they stay under `_key/` (which never leaves
+   the room), and re-running `record-audit` on one is idempotent if the build is resumed. The
+   old `--id/--verdict/--note` flags are refused.
 
 4. **Verify without `--mid-build`:** run `bash tools/check.sh .` (plain mode — Gate 2, Gate 6,
    Gate 9, Gate 13, and Gate 15 must now all PASS; only subset/renders/eval-key remain for
