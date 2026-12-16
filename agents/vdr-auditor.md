@@ -34,6 +34,7 @@ the path to the blind room. You are given **nothing** about WHERE it lives — n
 ## Return
 
 Return one row per finding in your batch: `id`, `reachable` / `not reachable`, and `audit_note`.
-`/vdr-build` records them via `python3 -m synthvdr record-audit` and regenerates
-`_key/findings.md`. A finding you cannot reach is a **corpus bug**, not an audit failure — say
+`/vdr-build` writes them to a verdict file and records them via
+`python3 -m synthvdr record-audit --from-yaml`, which regenerates `_key/findings.md`; your note
+is copied verbatim, so write it as plain prose and quote document text freely. A finding you cannot reach is a **corpus bug**, not an audit failure — say
 so plainly so Gate 15 blocks release until it is fixed.

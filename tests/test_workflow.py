@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import textwrap
 
+import pytest
+import yaml
+
 from synthvdr.__main__ import main
 from synthvdr.domain import DEFAULT_DOMAIN_ROOT, load_domain
 from synthvdr.lengths import DERIVED_CONTRACT_FACTOR, SHORT_DOC_WEIGHT, load_lengths
@@ -211,36 +214,183 @@ def test_wave_consolidate_inserts_into_status_and_updates_expected_carriers(tmp_
     assert {f.id for f in load_findings(tmp_path / "_key" / "findings.yaml").findings} == {"ENV-1", "OPS-1"}
 
 
-def test_record_audit_updates_yaml_and_regenerates_findings_md(tmp_path, capsys):
+_AUDIT_FINDINGS_YAML = (
+    "findings:\n"
+    "  - id: ENV-1\n"
+    "    title: Contamination\n"
+    "    severity: critical\n"
+    "    workstream: environmental\n"
+    "    multi_document: false\n"
+    "    source: 11_environmental-hs/11.1_permits/11.1.1_permits-01.md\n"
+    "    location: Section 4\n"
+    "    substance: Excess contamination.\n"
+)
+
+
+def _audit_room(tmp_path):
     (tmp_path / "_key").mkdir()
     (tmp_path / "room.conf").write_text(room_conf_text(ROOM_CODENAME="Project Audit"))
-    (tmp_path / "_key" / "findings.yaml").write_text(
-        "findings:\n"
-        "  - id: ENV-1\n"
-        "    title: Contamination\n"
-        "    severity: critical\n"
-        "    workstream: environmental\n"
-        "    multi_document: false\n"
-        "    source: 11_environmental-hs/11.1_permits/11.1.1_permits-01.md\n"
-        "    location: Section 4\n"
-        "    substance: Excess contamination.\n"
-    )
+    (tmp_path / "_key" / "findings.yaml").write_text(_AUDIT_FINDINGS_YAML)
     (tmp_path / "_key" / "distractors.yaml").write_text("distractors: []\n")
+    return tmp_path
 
+
+def test_record_audit_updates_yaml_and_regenerates_findings_md(tmp_path, capsys):
+    room = _audit_room(tmp_path)
+    verdicts = room / "_key" / "audit" / "verdicts-1.yaml"
+    verdicts.parent.mkdir()
+    verdicts.write_text(
+        "verdicts:\n"
+        "  - id: ENV-1\n"
+        "    verdict: reachable\n"
+        "    note: Reachable from 11.1.1 without the key.\n"
+    )
+    code = main(["record-audit", "--room", str(room), "--from-yaml", str(verdicts)])
+    assert code == 0, capsys.readouterr().err
+    findings = load_findings(room / "_key" / "findings.yaml")
+    assert findings.by_id["ENV-1"].discoverable_from_blind is True
+    assert findings.by_id["ENV-1"].audit_note == "Reachable from 11.1.1 without the key."
+    md = (room / "_key" / "findings.md").read_text()
+    assert "not yet audited" not in md
+    assert "- **Discoverable from blind room:** yes" in md
+
+
+# A note an auditor could plausibly write after quoting a document: double and
+# single quotes, a command substitution, backticks and a newline. Through a
+# shell command line any of these could break the command or run something.
+_HOSTILE_NOTE = (
+    'Reachable from 11.1.1: the letter says "it\'s $(touch pwned) fine" and `id`;\n'
+    "second line names 11.2.1 \\ with a backslash"
+)
+
+
+def test_record_audit_from_yaml_round_trips_a_note_with_shell_metacharacters(tmp_path, capsys):
+    room = _audit_room(tmp_path)
+    verdicts = room / "_key" / "audit" / "verdicts-1.yaml"
+    verdicts.parent.mkdir()
+    verdicts.write_text(
+        yaml.safe_dump(
+            {"verdicts": [{"id": "ENV-1", "verdict": "not-reachable", "note": _HOSTILE_NOTE}]},
+            sort_keys=False,
+        )
+    )
+    code = main(["record-audit", "--room", str(room), "--from-yaml", str(verdicts)])
+    assert code == 0, capsys.readouterr().err
+    finding = load_findings(room / "_key" / "findings.yaml").by_id["ENV-1"]
+    assert finding.discoverable_from_blind is False
+    assert finding.audit_note == _HOSTILE_NOTE
+    assert not (room / "pwned").exists()
+
+
+def test_record_audit_hand_written_block_note_round_trips(tmp_path, capsys):
+    """The form /vdr-build tells the model to write by hand: the note in a `|-` block,
+    where quotes, `$(...)`, backticks, `#` and backslashes need no escaping."""
+    room = _audit_room(tmp_path)
+    verdicts = room / "_key" / "audit" / "verdicts-1.yaml"
+    verdicts.parent.mkdir()
+    verdicts.write_text(
+        "verdicts:\n"
+        "  - id: ENV-1\n"
+        "    verdict: reachable\n"
+        "    note: |-\n"
+        "      " + _HOSTILE_NOTE.replace("\n", "\n      ") + "\n"
+    )
+    code = main(["record-audit", "--room", str(room), "--from-yaml", str(verdicts)])
+    assert code == 0, capsys.readouterr().err
+    assert load_findings(room / "_key" / "findings.yaml").by_id["ENV-1"].audit_note == _HOSTILE_NOTE
+
+
+@pytest.mark.parametrize(
+    "label, text, expected",
+    [
+        ("not yaml", "verdicts: [\n", "not valid YAML"),
+        (
+            "python tag",
+            "verdicts:\n  - !!python/object/apply:os.system ['touch pwned']\n",
+            "not valid YAML",
+        ),
+        ("bare list", "- id: ENV-1\n  verdict: reachable\n  note: n\n", "mapping with a 'verdicts' list"),
+        ("extra top-level key", "verdicts: []\nextra: 1\n", "unknown top-level key"),
+        ("empty list", "verdicts: []\n", "no verdicts"),
+        ("row not a mapping", "verdicts:\n  - ENV-1\n", "must be a mapping"),
+        (
+            "unknown field",
+            "verdicts:\n  - id: ENV-1\n    verdict: reachable\n    note: n\n    audit_note: n\n",
+            "unknown field",
+        ),
+        ("missing note", "verdicts:\n  - id: ENV-1\n    verdict: reachable\n", "missing field"),
+        (
+            "yaml boolean verdict",
+            "verdicts:\n  - id: ENV-1\n    verdict: yes\n    note: n\n",
+            "verdict must be one of",
+        ),
+        (
+            "unknown verdict",
+            "verdicts:\n  - id: ENV-1\n    verdict: maybe\n    note: n\n",
+            "verdict must be one of",
+        ),
+        (
+            "non-string note",
+            "verdicts:\n  - id: ENV-1\n    verdict: reachable\n    note: 123\n",
+            "note must be a non-empty string",
+        ),
+        (
+            "blank note",
+            "verdicts:\n  - id: ENV-1\n    verdict: reachable\n    note: '  '\n",
+            "note must be a non-empty string",
+        ),
+        (
+            "non-string id",
+            "verdicts:\n  - id: 7\n    verdict: reachable\n    note: n\n",
+            "id must be a non-empty string",
+        ),
+        (
+            "duplicate id",
+            "verdicts:\n"
+            "  - {id: ENV-1, verdict: reachable, note: a}\n"
+            "  - {id: ENV-1, verdict: not-reachable, note: b}\n",
+            "more than once",
+        ),
+    ],
+)
+def test_record_audit_rejects_malformed_or_unsafe_yaml(tmp_path, capsys, label, text, expected):
+    room = _audit_room(tmp_path)
+    verdicts = room / "verdicts.yaml"
+    verdicts.write_text(text)
+    before = (room / "_key" / "findings.yaml").read_text()
+    code = main(["record-audit", "--room", str(room), "--from-yaml", str(verdicts)])
+    err = capsys.readouterr().err
+    assert code == 2, f"{label}: accepted ({err})"
+    assert expected in err, f"{label}: {err}"
+    assert (room / "_key" / "findings.yaml").read_text() == before
+    assert not (room / "_key" / "findings.md").exists()
+    assert not (room / "pwned").exists()
+
+
+def test_record_audit_refuses_the_note_on_the_command_line(tmp_path, capsys):
+    """The free-text route is gone: `--id/--verdict/--note` must refuse, write
+    nothing, and point at --from-yaml, rather than record a note that has been
+    through a shell command line."""
+    room = _audit_room(tmp_path)
+    before = (room / "_key" / "findings.yaml").read_text()
     code = main([
         "record-audit",
-        "--room", str(tmp_path),
+        "--room", str(room),
         "--id", "ENV-1",
         "--verdict", "reachable",
         "--note", "Reachable from 11.1.1 without the key.",
     ])
-    assert code == 0, capsys.readouterr().err
-    findings = load_findings(tmp_path / "_key" / "findings.yaml")
-    assert findings.by_id["ENV-1"].discoverable_from_blind is True
-    assert findings.by_id["ENV-1"].audit_note == "Reachable from 11.1.1 without the key."
-    md = (tmp_path / "_key" / "findings.md").read_text()
-    assert "not yet audited" not in md
-    assert "- **Discoverable from blind room:** yes" in md
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "--from-yaml" in err
+    assert (room / "_key" / "findings.yaml").read_text() == before
+    assert not (room / "_key" / "findings.md").exists()
+
+
+def test_record_audit_without_from_yaml_refuses(tmp_path, capsys):
+    room = _audit_room(tmp_path)
+    assert main(["record-audit", "--room", str(room)]) == 2
+    assert "--from-yaml" in capsys.readouterr().err
 
 
 # --- synthvdr.qa --mid-build -------------------------------------------------

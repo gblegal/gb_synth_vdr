@@ -572,41 +572,21 @@ def _run_twin(args) -> int:
 
 
 def _run_record_audit(args) -> int:
-    import yaml
+    from .workflow import WorkflowError, load_audit_verdicts, record_audit_verdicts
 
-    from .workflow import WorkflowError, record_audit_verdicts
-
+    if args.legacy_inline:
+        return _refuse(
+            "record-audit",
+            "--id/--verdict/--note are no longer accepted: the auditor's note must not travel "
+            "on a command line. Write the verdicts to a YAML file and pass --from-yaml <path>.",
+        )
+    if args.from_yaml is None:
+        return _refuse("record-audit", "pass --from-yaml <path> (a file with a 'verdicts' list)")
     try:
         conf = load_room_conf(args.room / "room.conf")
-        verdicts = []
-        if args.from_yaml is not None:
-            raw = yaml.safe_load(args.from_yaml.read_text(encoding="utf-8"))
-            rows = raw.get("verdicts") if isinstance(raw, dict) else raw
-            if not isinstance(rows, list):
-                raise WorkflowError(f"{args.from_yaml}: expected a list or mapping with 'verdicts'")
-            for row in rows:
-                if not isinstance(row, dict):
-                    raise WorkflowError(f"{args.from_yaml}: each verdict must be a mapping")
-                fid = row.get("id")
-                verdict_val = row.get("discoverable_from_blind", row.get("verdict"))
-                if isinstance(verdict_val, bool):
-                    reachable = verdict_val
-                elif str(verdict_val).strip().lower() in ("reachable", "true"):
-                    reachable = True
-                elif str(verdict_val).strip().lower() in ("not reachable", "not-reachable", "false"):
-                    reachable = False
-                else:
-                    raise WorkflowError(f"{fid}: unrecognised verdict {verdict_val!r}")
-                note = str(row.get("audit_note") or row.get("note") or "")
-                verdicts.append((str(fid), reachable, note))
-        elif args.finding_id:
-            if args.verdict is None or not args.note:
-                raise WorkflowError("--id requires both --verdict and --note")
-            verdicts.append((args.finding_id, args.verdict == "reachable", args.note))
-        else:
-            raise WorkflowError("pass --id/--verdict/--note or --from-yaml")
+        verdicts = load_audit_verdicts(args.from_yaml)
         count = record_audit_verdicts(args.room, conf, verdicts)
-    except (RoomConfError, SchemaError, WorkflowError, OSError, yaml.YAMLError) as exc:
+    except (RoomConfError, SchemaError, WorkflowError, OSError) as exc:
         return _refuse("record-audit", exc)
     print(f"{conf.get('ROOM_CODENAME')} — recorded {count} audit verdict(s) and regenerated findings.md.")
     return 0
@@ -886,12 +866,19 @@ def main(argv=None) -> int:
         help="Record vdr-auditor discoverability verdicts in findings.yaml and regenerate findings.md.",
     )
     record_audit_parser.add_argument("--room", type=Path, default=Path("."))
-    record_audit_parser.add_argument("--id", dest="finding_id", default=None)
     record_audit_parser.add_argument(
-        "--verdict", choices=("reachable", "not-reachable"), default=None
+        "--from-yaml",
+        type=Path,
+        default=None,
+        help="YAML file with a 'verdicts' list of {id, verdict, note} rows. The only route: "
+        "the auditor's note never goes on the command line.",
     )
-    record_audit_parser.add_argument("--note", default=None)
-    record_audit_parser.add_argument("--from-yaml", type=Path, default=None)
+    # Removed in 0.25.4. Still parsed, hidden, only so that an old invocation is
+    # refused with a pointer to --from-yaml instead of argparse's bare error.
+    for legacy in ("--id", "--verdict", "--note"):
+        record_audit_parser.add_argument(
+            legacy, dest="legacy_inline", action="append", default=None, help=argparse.SUPPRESS
+        )
 
     findings_check_parser = subparsers.add_parser(
         "findings-check",
