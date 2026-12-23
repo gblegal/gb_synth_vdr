@@ -238,8 +238,7 @@ page entries. Left:
 
 ## Afterwards
 
-Each fact goes on `legora-environment.md` in gb-legora-info (`~/Dev/gb-legora-info`,
-moved there from gb-docclass on 30 October 2026), dated and saying
+Each fact goes in the private notes on Legora's environment, dated and saying
 which run established it, written about Legora rather than about this skill.
 The decision on Tier B of `docs/legora-bundle-plan.md` is made from those
-entries, not from the agent's replies.
+notes, not from the agent's replies.

@@ -5,8 +5,8 @@ Every other leakage gate checks that the answer key never reaches the blind tree
 as WORDS. None checks whether it reaches it as FORM. On 2026-09-29 a blind judge
 ranked Project Frithcombe's section-05 documents last on 11 of 16 slots, and all
 nineteen gates passed: nothing had leaked, and the room still pointed at its own
-findings. The fixes (ll_vdr_08, branch fix/section-05-tells) named three tells,
-and this gate looks for each.
+findings. The fixes (that room's branch fix/section-05-tells) named three
+tells, and this gate looks for each.
 
 1. Selective emphasis. Bold landing on the planted sentence and on nothing
    comparable: 7 of 62 Q&A responses bold, and exactly the false ones; a W&I

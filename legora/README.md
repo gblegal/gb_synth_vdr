@@ -57,7 +57,7 @@ skill's name, and that name is the only record in Legora of which build ran.
 
    ```bash
    python3 -m synthvdr import-legora-review ~/Downloads/review-tarnwold-subset.md \
-       --room ~/Dev/ll_vdr_09 --cut subset --out ~/Dev/ll_vdr_09/eval-runs/legora-subset.json
+       --room path/to/tarnwold --cut subset --out path/to/tarnwold/eval-runs/legora-subset.json
    ```
 
    It refuses on any path the cut does not hold, whether from a wrong
@@ -79,7 +79,7 @@ reads their manifest as it is.
 ## Explaining a finding
 
 ```bash
-python3 -m synthvdr export-key --room ~/Dev/ll_vdr_09 --out ~/Desktop/tarnwold-key
+python3 -m synthvdr export-key --room path/to/tarnwold --out ~/Desktop/tarnwold-key
 ```
 
 The folder must sit outside the room. Upload it, and only it, to a project

@@ -1,6 +1,6 @@
 # Render speed: 0.21.0 against 0.25.0
 
-Measured 5 December 2026 on Project Halyard (`ll_vdr_10` at `v1.0.0`: 800 documents, 31 listed in
+Measured 5 December 2026 on Project Halyard (at `v1.0.0`: 800 documents, 31 listed in
 `_key/scanned.csv`), to check the speed-up 0.22.0 promised when it overhauled `pdf.mjs`.
 
 **Result: the PDF tree renders 20.2× faster (954 s → 47 s) and uses 2.6× less CPU. The DOCX tree
@@ -46,8 +46,9 @@ Each ratio divides the 0.21.0 median by the 0.25.0 median.
 - **Chrome:** neither tag sets an executable path, and puppeteer 25.18.1's own Chrome 157 was not
   installed. Both therefore ran the installed Google Chrome 158.0.8127.108 via
   `PUPPETEER_EXECUTABLE_PATH`.
-- **Machine:** Mac mini (Intel i7-8700B, 6 cores / 12 threads, 32 GB). The scratch folder was
-  named `*.noindex` so Spotlight stayed out of it.
+- **Machine:** one desktop machine, used for every run, with more than four cores, so the core
+  count did not limit the default of four workers. The scratch folder was named `*.noindex`
+  so Spotlight stayed out of it.
 - **Timing:** `/usr/bin/time -l` gave wall time, user+sys and the largest single process's RSS.
   Its CPU figure includes Chrome's helper processes: a process-tree sampler's lower bound
   (`harness/sampler.py`) sat below it on every run. Peak tree RSS is that sampler's peak sum of
@@ -65,7 +66,8 @@ Each ratio divides the 0.21.0 median by the 0.25.0 median.
   node <worktree>/synthvdr/render/pdf.mjs --src data-room --out data-room-pdf --scan-profile none
   ```
 
-  The scripts in [`harness/`](harness/) hard-code the scratch path they ran from.
+  The scripts in [`harness/`](harness/) take their scratch folder, as an absolute path, from the
+  environment variable `RENDER_BENCH_DIR`, and stop with an error if it is unset.
 
 ## What is not like for like
 
@@ -74,8 +76,9 @@ Each ratio divides the 0.21.0 median by the 0.25.0 median.
 - **Office scan profile not tested:** Halyard sets no `SCAN_PROFILE`, so only the pristine scan
   path ran. 0.22.0's fix for the 16× `office` scan bloat is not covered by this measurement.
 - **Machine not idle:** a VM this benchmark did not start used about 80% of one core throughout,
-  and a desktop Chrome was open. Load average was 3–7 on 12 threads. The spread between runs is
-  small (±0.2% for 0.21.0 PDF), and interleaving spreads any drift across both versions.
+  and a desktop Chrome was open. Load average was 3–7, well below the machine's capacity.
+  The spread between runs is small (±0.2% for 0.21.0 PDF), and interleaving spreads any drift
+  across both versions.
 - **Memory:** 0.25.0 holds more memory at once (1.5 GB against 0.8 GB at four workers), because
   four documents are in flight.
 

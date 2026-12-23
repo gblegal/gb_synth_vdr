@@ -256,9 +256,9 @@ def test_the_corrupted_twin_scores_through_the_key_override(tmp_path, capsys):
 
 
 # --- --out: where the twin goes. The default `corrupted/` is fixed, so a
-# second profile silently replaced the first twin (ll_vdr_05 renamed the
-# directory between runs by hand). A caller-supplied out_dir is a
-# delete-and-rebuild target that room.conf never validated, so it gets
+# second profile silently replaced the first twin (the room before
+# Project Cairn renamed the directory between runs by hand). A
+# caller-supplied out_dir is a delete-and-rebuild target that room.conf never validated, so it gets
 # the same safety rule as subset's out_dir: never a configured tree, never
 # the room root, never an ancestor of either.
 
