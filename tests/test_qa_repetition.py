@@ -58,7 +58,7 @@ def test_a_repeated_long_table_block_is_ignored():
 
 def test_a_compilation_of_short_form_paragraphs_is_not_padding():
     # Six conformed copies of one form: five boilerplate paragraphs of 24 tokens each, as
-    # in ll_vdr_09's stock transfer form compilation. Under the 30-token floor they are
+    # in Tarnwold's stock transfer form compilation. Under the 30-token floor they are
     # form text, not drafting the author could have written afresh.
     form = [para(100 + k, words=24) for k in range(5)]
     text = "\n\n".join(form * 6 + [para(i) for i in range(10)])

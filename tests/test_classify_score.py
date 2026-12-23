@@ -273,8 +273,8 @@ def test_cli_refuses_a_proven_room_hash_mismatch(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# Defect 1 (found 2 Sep 2026 packaging ll_vdr_06, "Project Cairn") — the JSONL
-# branch hardcoded room_hash="" and never read it off the records, so every
+# Defect 1 (found 2 Sep 2026 packaging Project Cairn) — the JSONL branch
+# hardcoded room_hash="" and never read it off the records, so every
 # gb-docclass manifest scored "UNVERIFIED provenance" no matter how correct
 # its stamped hash was. The .json branch read it; the same manifest wrapped
 # into the pinned JSON form verified against the same room. The whole point of

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run.sh <ver: 021|025> <tree: docx|pdf> <label> [extra pdf args...]
 set -euo pipefail
-B="$HOME/Claude/code/_sandbox/render-bench-2112.noindex"
+B="${RENDER_BENCH_DIR:?set RENDER_BENCH_DIR to the absolute path of the benchmark scratch folder}"
 VER="$1"; TREE="$2"; LABEL="$3"; shift 3
 WT="$B/wt-$VER"; ROOM="$B/room-$VER"; PY="$WT/.venv-bench/bin/python"
 RES="$B/results"; mkdir -p "$RES"

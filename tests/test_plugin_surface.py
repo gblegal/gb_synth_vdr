@@ -869,8 +869,8 @@ def test_auditor_agent_reads_only_the_blind_room():
 def test_author_agent_defaults_to_opus():
     """Without a `model:` line the author inherits whatever model runs the build, so a room
     built from a Haiku or Sonnet session gets its finding documents from that model with
-    nothing on record to say so. A blind test on 2026-09-29 (38 slots of ll_vdr_08, judged
-    by Fable 5.1) found Sonnet 5.5 level with Opus 5.5 on every gate but behind it on the
+    nothing on record to say so. A blind test on 2026-09-29 (38 slots of Project
+    Frithcombe, judged by Fable 5.1) found Sonnet 5.5 level with Opus 5.5 on every gate but behind it on the
     finding documents, where it stated conclusions the room exists to leave unstated. Opus
     is therefore the default; `/vdr-build` overrides it to Sonnet for filler-only batches,
     which is the test below.
@@ -2177,8 +2177,8 @@ def test_the_shipped_fixture_name_check_covers_every_name_its_fact_sheet_declare
 
 
 def test_author_agent_keeps_cast_members_in_their_own_roles():
-    """ll_vdr_05 (1 Sep 2026): in both authoring waves, authors reached for whatever
-    declared name was handy as a counterparty signatory — the bank relationship director
+    """The room before Project Cairn (1 Sep 2026): in both authoring waves, authors
+    reached for whatever declared name was handy as a counterparty signatory — the bank relationship director
     signing for a retailer, the auditor as a customer's commercial director, the Scheme
     Actuary as a subsidiary's managing director. All caught by ties passes, at the cost of
     a pass. The cause is structural: gate 14 forbids inventing a person, so a document that
@@ -2781,7 +2781,7 @@ def test_docs_name_gates_21_and_22_where_the_gates_are_listed():
         "form boilerplate in the material measured runs under 30 tokens; drafted clauses mostly run longer"
         in notes
     )
-    assert "Frithcombe (`ll_vdr_08`)" in notes
+    assert "measured on this renderer's agreement prose in Project Frithcombe:" in notes
 
 
 @pytest.mark.parametrize("name", LEGORA_SKILL_NAMES)

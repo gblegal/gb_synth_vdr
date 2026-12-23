@@ -17,9 +17,8 @@ from .domain import DEFAULT_DOMAIN_ROOT, DomainError, DomainPack, _read
 PAPERS = ("target", "counterparty")
 
 # The batching weight of every slot that is not a long-form agreement: the
-# median document in Project Frithcombe (ll_vdr_08), measured 29 September
-# 2026. It sizes /vdr-build's long-mode batches and nothing else — it is not a
-# floor.
+# median document in Project Frithcombe, measured 29 September 2026. It
+# sizes /vdr-build's long-mode batches and nothing else — it is not a floor.
 SHORT_DOC_WEIGHT = 1200
 
 # Derived contracts start from a seeded copy of their house form: the author

@@ -789,7 +789,7 @@ def test_gate_14_passes_when_every_verdict_is_clear(room):
 
 
 # ---------------------------------------------------------------------------
-# Defect 2 (found in the ll_vdr_06 findings session) — `entity_tokens` could
+# Defect 2 (found in the Project Cairn findings session) — `entity_tokens` could
 # not span a line break, so an entity name wrapped across two lines of
 # fact-sheet prose was missed entirely; and it took a leading "The" into the
 # token, so "The Helmswick Group Limited" was checked as a different name from
@@ -845,7 +845,7 @@ def test_gate_14_still_flags_an_unchecked_name_wrapped_across_a_line_break(room)
 
 
 # ---------------------------------------------------------------------------
-# Defect 3 (found during the ll_vdr_06 build; cost several remediation edits)
+# Defect 3 (found during the Project Cairn build; cost several remediation edits)
 # — the gate fired wherever a capitalised word preceded a corporate suffix,
 # including in ordinary English where no company was being named. Two shapes,
 # two different fixes, and the bias stays where it was: a real uncoined

@@ -685,8 +685,8 @@ lists still pass.
 
 **Gate 20 reads form, never meaning, and so it only warns.** It was calibrated on one room,
 Project Frithcombe, by scoring its flags on the pre-fix room against the lines the fix
-(ll_vdr_08, `fix/section-05-tells`) actually took bold off: 123 lines flagged, 60% of them
-lines the fix changed, catching 67% of what it changed. The thresholds and that measurement
+(on that room's `fix/section-05-tells` branch) actually took bold off: 123 lines flagged, 60% of
+them lines the fix changed, catching 67% of what it changed. The thresholds and that measurement
 live together in `synthvdr.qa.tells.THRESHOLDS`. Four kinds of bold it cannot judge. A
 counterparty's own demand or position bolded in its own letter — a trustee's, a regulator's,
 an insurer's — is legitimate, and the fix kept it; a mark-up that shows the other side's
@@ -704,11 +704,12 @@ a run of wholly bold lines of one shape — the same item marker, closing on the
 punctuation, at least three, with no plain line of that shape anywhere in the document — is
 a form's questions, not emphasis: Halyard's ICO breach report bolds all its questions, and
 the one sharing three words with a finding was flagged. Measured on every room with an answer
-key (ll_vdr_05 to ll_vdr_10, and Frithcombe before its fix), the two changes take Halyard's
-five flags to none and move no other flag: the pre-fix Frithcombe still shows all 123. The
-run rule excuses lines in seven documents across those rooms: six set out questions and
-answer them in turn (replies to enquiries, a consultation FAQ, a transfer assessment, the ICO
-form), and one is a ROPA log whose every "Total for the year" line is bold. What it gives
+key (six: the room before Cairn, Cairn, Frithcombe, Tarnwold, Halyard and one other; and
+Frithcombe before its fix), the two changes take Halyard's five flags to none and move no
+other flag: the pre-fix Frithcombe still shows all 123. The run rule excuses lines in seven
+documents across those rooms: six set out questions and answer them in turn (replies to
+enquiries, a consultation FAQ, a transfer assessment, the ICO form), and one is a ROPA log
+whose every "Total for the year" line is bold. What it gives
 up: three or more bold sentences that are the only lines of their shape in a document, as in
 a note whose prose is all tables and bullets but for three bold conclusions, pass unreported.
 
@@ -734,7 +735,7 @@ it has any, is still counted.
 length. Spec: `docs/superpowers/specs/2026-09-29-long-form-documents-design.md`.
 
 **Bands** (`domain/ma/lengths.yaml`), at 500 words per page — the conservative end of the 450–525
-measured on this renderer's agreement prose in Project Frithcombe (`ll_vdr_08`):
+measured on this renderer's agreement prose in Project Frithcombe:
 
 | Band | Pages | Floor | Target | Subfolders |
 |---|---|---|---|---|
@@ -757,8 +758,8 @@ covenant and limitations schedule. No corpus text is in this repository.
 **Gate 21's threshold (0.10) and paragraph floor (30 tokens).** Duplicate-paragraph share, measured
 29 September 2026 at the 30-token floor: MAUD max 0.020 (5 agreements), Model Commercial Lease and
 NVCA forms max 0.004 (4), Frithcombe max 0.000 (127 documents of 2,000+ words by `wordcount`),
-`ll_vdr_09` max 0.068 (512); an SPA with its second half repeated 0.331, one paragraph pasted five
-times 0.167. The floor is 30 tokens, not 15: at 15, `ll_vdr_09`'s 1.4.7 — a compilation of six
+Tarnwold max 0.068 (512); an SPA with its second half repeated 0.331, one paragraph pasted five
+times 0.167. The floor is 30 tokens, not 15: at 15, Tarnwold's 1.4.7 — a compilation of six
 conformed J30 stock transfer forms, 2,343 words — scored 0.350 on its 19–26-token boilerplate, which
 is legitimate form repetition, not padding, and raising the threshold past it would have blinded the
 gate; form boilerplate in the material measured runs under 30 tokens; drafted clauses mostly run
@@ -766,8 +767,8 @@ longer, so padding is still caught. Re-run with
 `tools/calibrate_repetition.py DIR...`; the shipped gate, both rooms read-only, on 2026-09-29:
 
 ```text
-~/Dev/ll_vdr_08/data-room: n=127 median=0.000 max=0.000 above 0.1: 0
-~/Dev/ll_vdr_09/data-room: n=512 median=0.000 max=0.068 above 0.1: 0
+path/to/frithcombe/data-room: n=127 median=0.000 max=0.000 above 0.1: 0
+path/to/tarnwold/data-room: n=512 median=0.000 max=0.068 above 0.1: 0
 ```
 
 **Cost.** Simulated waves at 40,000 weighted words per author and five authors per wave: about 2, 5
